@@ -437,6 +437,77 @@ func TestEnvBareDollar(t *testing.T) {
 	}
 }
 
+func TestEnvEmptyBracedName(t *testing.T) {
+	tests := []struct {
+		line string
+		want []string
+	}{
+		{`echo ${} $FOO`, []string{"echo", "${}", "bar"}},
+		{`a${}b`, []string{"a${}b"}},
+		{`"${}"`, []string{"${}"}},
+		{`"a ${} b"`, []string{"a ${} b"}},
+		{`${}${FOO}`, []string{"${}bar"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.line, func(t *testing.T) {
+			parser := NewParser()
+			parser.ParseEnv = true
+			parser.Getenv = func(key string) string {
+				switch key {
+				case "":
+					t.Errorf("Getenv called with an empty name")
+				case "FOO":
+					return "bar"
+				}
+				return ""
+			}
+			args, err := parser.Parse(tt.line)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(args, tt.want) {
+				t.Fatalf("Expected %#v, but %#v", tt.want, args)
+			}
+		})
+	}
+}
+
+func TestParseWithEnvsEmptyBracedName(t *testing.T) {
+	tests := []struct {
+		line               string
+		wantEnvs, wantArgs []string
+	}{
+		{`A=${} cmd`, []string{"A=${}"}, []string{"cmd"}},
+		{`A=${FOO} cmd`, []string{"A=bar baz"}, []string{"cmd"}},
+		{`${}A=1 cmd`, []string{}, []string{"${}A=1", "cmd"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.line, func(t *testing.T) {
+			parser := NewParser()
+			parser.ParseEnv = true
+			parser.Getenv = func(key string) string {
+				switch key {
+				case "":
+					t.Errorf("Getenv called with an empty name")
+				case "FOO":
+					return "bar baz"
+				}
+				return ""
+			}
+			envs, args, err := parser.ParseWithEnvs(tt.line)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(envs, tt.wantEnvs) {
+				t.Errorf("Expected %#v, but %#v", tt.wantEnvs, envs)
+			}
+			if !reflect.DeepEqual(args, tt.wantArgs) {
+				t.Errorf("Expected %#v, but %#v", tt.wantArgs, args)
+			}
+		})
+	}
+}
+
 func TestEnvEscapedDollar(t *testing.T) {
 	parser := NewParser()
 	parser.ParseEnv = true
