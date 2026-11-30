@@ -33,7 +33,7 @@ func isEnvNameRune(r rune) bool {
 func parseEnvName(s string) (name string, n int, ok bool) {
 	if strings.HasPrefix(s, "{") {
 		end := strings.IndexFunc(s[1:], func(r rune) bool { return !isEnvNameRune(r) })
-		if end < 0 || s[1+end] != '}' {
+		if end <= 0 || s[1+end] != '}' {
 			return "", 0, false
 		}
 		return s[1 : 1+end], end + 2, true
