@@ -5,6 +5,7 @@ import (
 	"os"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 )
 
 var (
@@ -28,24 +29,50 @@ func isEnvNameRune(r rune) bool {
 }
 
 // parseEnvName parses the variable reference that follows a '$' at the start
-// of s, either NAME or {NAME}. It returns the name and the number of bytes
-// consumed, or ok == false if s does not start with a reference.
+// of s, either NAME or {NAME}. A line continuation (backslash-newline) can
+// appear anywhere in it and is skipped, as in a shell. It returns the name and
+// the number of bytes of s consumed, or ok == false if s does not start with a
+// reference.
 func parseEnvName(s string) (name string, n int, ok bool) {
-	if strings.HasPrefix(s, "{") {
-		end := strings.IndexFunc(s[1:], func(r rune) bool { return !isEnvNameRune(r) })
-		if end < 0 || s[1+end] != '}' {
+	// next returns the offset of the first byte at or after i that is not
+	// part of a line continuation.
+	next := func(i int) int {
+		for strings.HasPrefix(s[i:], "\\\n") {
+			i += 2
+		}
+		return i
+	}
+	braced := strings.HasPrefix(s[next(0):], "{")
+	if braced {
+		n = next(0) + 1
+	}
+	// The name is s[start:end] without its continuations. Only name runes
+	// and skipped continuations lie in between, so removing every
+	// backslash-newline is exact, and the common case allocates nothing.
+	start := next(n)
+	end := start
+	for {
+		i := next(n)
+		r, size := utf8.DecodeRuneInString(s[i:])
+		if size == 0 || !isEnvNameRune(r) {
+			break
+		}
+		n = i + size
+		end = n
+	}
+	name = strings.ReplaceAll(s[start:end], "\\\n", "")
+	if braced {
+		n = next(n)
+		// An empty name, as in ${}, is not a reference.
+		if end == start || n >= len(s) || s[n] != '}' {
 			return "", 0, false
 		}
-		return s[1 : 1+end], end + 2, true
+		return name, n + 1, true
 	}
-	end := strings.IndexFunc(s, func(r rune) bool { return !isEnvNameRune(r) })
-	if end < 0 {
-		end = len(s)
-	}
-	if end == 0 {
+	if end == start {
 		return "", 0, false
 	}
-	return s[:end], end, true
+	return name, n, true
 }
 
 type Parser struct {
@@ -59,10 +86,14 @@ type Parser struct {
 	// If ParseEnv is true, use this for getenv.
 	// If nil, use os.Getenv.
 	Getenv func(string) string
+}
 
-	// ParseOperators returns all words and operator tokens instead of stopping
-	// at the first operator. It does not enable ParseEnv or ParseBacktick.
-	ParseOperators bool
+// Token is a word or an operator from the input. Operator is true only for
+// unquoted, unescaped, unexcluded source operators, never for expansion output.
+// Value contains the word after quote removal and any enabled expansion.
+type Token struct {
+	Value    string
+	Operator bool
 }
 
 func NewParser() *Parser {
@@ -105,33 +136,80 @@ func (p *Parser) ExcludedSeparators() []rune {
 	return p.excludedSep
 }
 
-// operatorLen returns the longest supported operator prefix of line. The first
-// character is already known to be an unexcluded operator. Exclusions also
-// take precedence over multi-character operators.
-func (p *Parser) operatorLen(line string) int {
-	if len(line) > 1 && !p.isExcluded(rune(line[1])) {
-		switch line[:2] {
-		case "<<":
-			if len(line) > 2 && line[2] == '-' && !p.isExcluded('-') {
-				return 3
-			}
-			return 2
-		case "&&", "||", ";;", ";&", ">>", "<&", ">&", "<>", ">|":
-			return 2
+// operator returns the longest supported operator and its source byte length.
+// The first character is already known to be an unexcluded operator. Lookahead
+// removes only unquoted line continuations, and honors exclusions at each step.
+func (p *Parser) operator(line string) (string, int) {
+	var chars [3]byte
+	var ends [3]int
+	n, i := 0, 0
+	for n < len(chars) {
+		for strings.HasPrefix(line[i:], "\\\n") {
+			i += 2
+		}
+		if i == len(line) || p.isExcluded(rune(line[i])) || !strings.ContainsRune(";&|<>-", rune(line[i])) {
+			break
+		}
+		chars[n], ends[n] = line[i], i+1
+		n++
+		i++
+	}
+	logical := string(chars[:n])
+	for _, op := range []string{"<<-", "&&", "||", ";;", ";&", "<<", ">>", "<&", ">&", "<>", ">|", "&>"} {
+		if strings.HasPrefix(logical, op) {
+			return op, ends[len(op)-1]
 		}
 	}
-	return 1
+	return line[:1], 1
 }
 
 func (p *Parser) Parse(line string) ([]string, error) {
-	args, _, err := p.parse(line, false)
+	args, _, err := p.parse(line, false, nil)
 	return args, err
+}
+
+// ParseTokens parses the complete word/operator stream instead of stopping at
+// the first operator. An adjacent, unquoted literal ASCII descriptor is kept
+// in a redirection operator, such as "2>&". Existing parser options still apply;
+// in particular, ParseBacktick must be false to avoid command execution.
+func (p *Parser) ParseTokens(line string) ([]Token, error) {
+	tokens := make([]Token, 0, 1+len(line)/8)
+	if _, _, err := p.parse(line, false, &tokens); err != nil {
+		return nil, err
+	}
+	return tokens, nil
+}
+
+// ParseTokensWithEnvs also separates a single leading assignment prefix, as
+// ParseWithEnvs does. Any operator ends that prefix permanently, including a
+// leading redirection; redirection targets are ordinary words.
+func (p *Parser) ParseTokensWithEnvs(line string) (envs []string, tokens []Token, err error) {
+	all := make([]Token, 0, 1+len(line)/8)
+	_, quotedAts, err := p.parse(line, true, &all)
+	if err != nil {
+		return nil, nil, err
+	}
+	envs = []string{}
+	tokens = []Token{}
+	parsingEnv := true
+	for i, token := range all {
+		if parsingEnv && !token.Operator && isAssignment(token.Value, quotedAts[i]) {
+			envs = append(envs, token.Value)
+		} else {
+			parsingEnv = false
+			tokens = append(tokens, token)
+		}
+	}
+	return envs, tokens, nil
 }
 
 // parse splits line into words. If withQuotedAt is true, it also reports
 // for each word the byte offset of its first character that came from
 // quoting, escaping or an expansion, or -1 if the whole word is plain text.
-func (p *Parser) parse(line string, withQuotedAt bool) ([]string, []int, error) {
+// Words after assignment position ends are marked with 0 as well.
+// If tokens is non-nil, words and source operators are emitted there instead
+// of args. This mode is per call; it never changes Parser configuration.
+func (p *Parser) parse(line string, withQuotedAt bool, tokens *[]Token) ([]string, []int, error) {
 	args := make([]string, 0, 1+len(line)/8)
 	var quotedAts []int
 	buf := make([]byte, 0, len(line))
@@ -160,6 +238,9 @@ func (p *Parser) parse(line string, withQuotedAt bool) ([]string, []int, error) 
 	afterDollar := false
 	// Byte offset in line up to which characters were already consumed.
 	skip := 0
+	// Number of line continuation characters dropped inside the pending
+	// token, so a redirect prefix can still point at its source offset.
+	continued := 0
 
 	getenv := p.Getenv
 	if getenv == nil {
@@ -167,13 +248,18 @@ func (p *Parser) parse(line string, withQuotedAt bool) ([]string, []int, error) 
 	}
 
 	flush := func() {
+		// A command word ends assignment position even if expansion removes it.
+		if assignPos && (got != argNo || substituted) && !isAssignment(string(buf), quotedAt) {
+			assignPos = false
+		}
 		if got == argQuoted || (got != argNo && len(buf) > 0) {
-			args = append(args, string(buf))
+			if tokens != nil {
+				*tokens = append(*tokens, Token{Value: string(buf)})
+			} else {
+				args = append(args, string(buf))
+			}
 			if withQuotedAt {
 				quotedAts = append(quotedAts, quotedAt)
-				if assignPos && !isAssignment(string(buf), quotedAt) {
-					assignPos = false
-				}
 			}
 		}
 		buf = buf[:0]
@@ -181,6 +267,10 @@ func (p *Parser) parse(line string, withQuotedAt bool) ([]string, []int, error) 
 		tokenQuoted = false
 		substituted = false
 		quotedAt = -1
+		continued = 0
+		if withQuotedAt && !assignPos {
+			quotedAt = 0
+		}
 	}
 
 	i := -1
@@ -209,6 +299,15 @@ loop:
 
 		if escaped {
 			escaped = false
+			// A backslash-newline is a line continuation: both characters
+			// are removed, as if they were never there.
+			if r == '\n' && !backQuote && !dollarQuote {
+				if len(buf) > 0 {
+					continued += 2
+				}
+				afterDollar = prevDollar
+				continue
+			}
 			tokenQuoted = true
 			markQuoted()
 			if backQuote || dollarQuote {
@@ -239,6 +338,9 @@ loop:
 				buf = append(buf, '\\')
 			} else {
 				escaped = true
+				// Keep a '$' before a line continuation, so that
+				// "$\<newline>(" still opens a substitution.
+				afterDollar = prevDollar
 			}
 			continue
 		}
@@ -371,14 +473,31 @@ loop:
 
 		case ';', '&', '|', '<', '>':
 			if !(escaped || singleQuoted || doubleQuoted || backQuote || dollarQuote) {
-				if p.ParseOperators {
+				if tokens != nil {
+					op, n := p.operator(line[idx:])
+					// Descriptor provenance belongs to the whole word, separately
+					// from quotedAt's assignment-position bookkeeping.
+					if (r == '<' || r == '>') && len(buf) > 0 && !tokenQuoted && !substituted {
+						digits := true
+						for _, c := range buf {
+							if c < '0' || c > '9' {
+								digits = false
+								break
+							}
+						}
+						if digits {
+							op = string(buf) + op
+							buf = buf[:0]
+							got = argNo
+						}
+					}
 					flush()
-					n := p.operatorLen(line[idx:])
-					args = append(args, line[idx:idx+n])
+					*tokens = append(*tokens, Token{Value: op, Operator: true})
 					if withQuotedAt {
 						quotedAts = append(quotedAts, 0)
 						// Operators end the single leading assignment prefix.
 						assignPos = false
+						quotedAt = 0
 					}
 					skip = idx + n
 					continue
@@ -396,7 +515,7 @@ loop:
 						}
 					}
 					if isDigits {
-						i -= len(buf)
+						i -= len(buf) + continued
 						got = argNo
 					}
 				}
@@ -471,7 +590,7 @@ loop:
 }
 
 func (p *Parser) ParseWithEnvs(line string) (envs []string, args []string, err error) {
-	_args, quotedAts, err := p.parse(line, true)
+	_args, quotedAts, err := p.parse(line, true, nil)
 	if err != nil {
 		return nil, nil, err
 	}

@@ -42,6 +42,11 @@ var testcases = []testcase{
 	{`foo "" bar ''`, []string{`foo`, ``, `bar`, ``}},
 	{`foo \\`, []string{`foo`, `\`}},
 	{`foo \& bar`, []string{`foo`, `&`, `bar`}},
+	{"foo \\\nbar", []string{`foo`, `bar`}},
+	{"foo\\\nbar", []string{`foobar`}},
+	{"foo \\\n", []string{`foo`}},
+	{"\"foo\\\nbar\"", []string{`foobar`}},
+	{"'foo\\\nbar'", []string{"foo\\\nbar"}},
 	{`sh -c "printf 'Hello\tworld\n'"`, []string{`sh`, `-c`, "printf 'Hello\tworld\n'"}},
 }
 
@@ -434,6 +439,77 @@ func TestEnvBareDollar(t *testing.T) {
 	expected := []string{"echo", "$@x", "bar"}
 	if !reflect.DeepEqual(args, expected) {
 		t.Fatalf("Expected %#v, but %#v:", expected, args)
+	}
+}
+
+func TestEnvEmptyBracedName(t *testing.T) {
+	tests := []struct {
+		line string
+		want []string
+	}{
+		{`echo ${} $FOO`, []string{"echo", "${}", "bar"}},
+		{`a${}b`, []string{"a${}b"}},
+		{`"${}"`, []string{"${}"}},
+		{`"a ${} b"`, []string{"a ${} b"}},
+		{`${}${FOO}`, []string{"${}bar"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.line, func(t *testing.T) {
+			parser := NewParser()
+			parser.ParseEnv = true
+			parser.Getenv = func(key string) string {
+				switch key {
+				case "":
+					t.Errorf("Getenv called with an empty name")
+				case "FOO":
+					return "bar"
+				}
+				return ""
+			}
+			args, err := parser.Parse(tt.line)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(args, tt.want) {
+				t.Fatalf("Expected %#v, but %#v", tt.want, args)
+			}
+		})
+	}
+}
+
+func TestParseWithEnvsEmptyBracedName(t *testing.T) {
+	tests := []struct {
+		line               string
+		wantEnvs, wantArgs []string
+	}{
+		{`A=${} cmd`, []string{"A=${}"}, []string{"cmd"}},
+		{`A=${FOO} cmd`, []string{"A=bar baz"}, []string{"cmd"}},
+		{`${}A=1 cmd`, []string{}, []string{"${}A=1", "cmd"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.line, func(t *testing.T) {
+			parser := NewParser()
+			parser.ParseEnv = true
+			parser.Getenv = func(key string) string {
+				switch key {
+				case "":
+					t.Errorf("Getenv called with an empty name")
+				case "FOO":
+					return "bar baz"
+				}
+				return ""
+			}
+			envs, args, err := parser.ParseWithEnvs(tt.line)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(envs, tt.wantEnvs) {
+				t.Errorf("Expected %#v, but %#v", tt.wantEnvs, envs)
+			}
+			if !reflect.DeepEqual(args, tt.wantArgs) {
+				t.Errorf("Expected %#v, but %#v", tt.wantArgs, args)
+			}
+		})
 	}
 }
 
@@ -1130,6 +1206,18 @@ func TestParseWithEnvs(t *testing.T) {
 			wantEnvs: []string{"FOO=", "BAR="},
 			wantArgs: []string{"cmd"},
 		},
+		// A backslash-newline is removed before words are split, so it
+		// does not quote anything.
+		{
+			line:     "FOO=foo \\\nBAR=bar \\\ncmd",
+			wantEnvs: []string{"FOO=foo", "BAR=bar"},
+			wantArgs: []string{"cmd"},
+		},
+		{
+			line:     "FO\\\nO=foo cmd",
+			wantEnvs: []string{"FOO=foo"},
+			wantArgs: []string{"cmd"},
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.line, func(t *testing.T) {
@@ -1172,6 +1260,47 @@ func TestParseWithEnvsExpansion(t *testing.T) {
 		{"cmd FOO=$SPLIT", []string{}, []string{"cmd", "FOO=a", "BAR=bar"}},
 		{`"FOO=x" BAR=$SPLIT`, []string{}, []string{"FOO=x", "BAR=a", "BAR=bar"}},
 		{"FOO\\=$SPLIT", []string{}, []string{"FOO=a", "BAR=bar"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.line, func(t *testing.T) {
+			p := NewParser()
+			p.ParseEnv = true
+			p.Getenv = func(k string) string { return env[k] }
+			envs, args, err := p.ParseWithEnvs(tt.line)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(envs, tt.wantEnvs) {
+				t.Errorf("Expected envs %#v, but %#v", tt.wantEnvs, envs)
+			}
+			if !reflect.DeepEqual(args, tt.wantArgs) {
+				t.Errorf("Expected args %#v, but %#v", tt.wantArgs, args)
+			}
+		})
+	}
+}
+
+func TestParseWithEnvsEmptyExpansion(t *testing.T) {
+	env := map[string]string{"EMPTY": "", "SPACE": " \t\n", "VALUE": "a b"}
+	tests := []struct {
+		line               string
+		wantEnvs, wantArgs []string
+	}{
+		// A command word ends assignment position even if it expands away.
+		{"$EMPTY FOO=foo cmd", []string{}, []string{"FOO=foo", "cmd"}},
+		{"${EMPTY} FOO=foo cmd", []string{}, []string{"FOO=foo", "cmd"}},
+		{"$SPACE FOO=foo cmd", []string{}, []string{"FOO=foo", "cmd"}},
+		{"FIRST=first $EMPTY FOO=foo cmd", []string{"FIRST=first"}, []string{"FOO=foo", "cmd"}},
+		{"$EMPTY $SPACE FOO=foo cmd", []string{}, []string{"FOO=foo", "cmd"}},
+		{"$EMPTY FOO=$VALUE cmd", []string{}, []string{"FOO=a", "b", "cmd"}},
+		// Empty expansions in assignment values do not end assignment position.
+		{"FOO=$EMPTY BAR=bar cmd", []string{"FOO=", "BAR=bar"}, []string{"cmd"}},
+		{"FOO=$SPACE BAR=bar cmd", []string{"FOO= \t\n", "BAR=bar"}, []string{"cmd"}},
+		{"FOO=foo   BAR=bar cmd", []string{"FOO=foo", "BAR=bar"}, []string{"cmd"}},
+		// Quoted empty arguments stay in the command, while unquoted ones disappear.
+		{`"$EMPTY" FOO=foo cmd`, []string{}, []string{"", "FOO=foo", "cmd"}},
+		{"$EMPTY", []string{}, []string{}},
+		{"FOO=foo $EMPTY", []string{"FOO=foo"}, []string{}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.line, func(t *testing.T) {
@@ -1366,7 +1495,84 @@ func TestEmptyQuotedSubstitutionContent(t *testing.T) {
 	}
 }
 
-func TestParseOperatorsDefault(t *testing.T) {
+func TestRedirectPrefixWithLineContinuation(t *testing.T) {
+	parser := NewParser()
+	for _, tt := range []struct {
+		line string
+		rest string
+	}{
+		{"cmd 2\\\n> file", "2\\\n> file"},
+		{"cmd 1\\\n0> file", "1\\\n0> file"},
+		{"cmd \\\n2> file", "2> file"},
+	} {
+		args, err := parser.Parse(tt.line)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if expected := []string{"cmd"}; !reflect.DeepEqual(args, expected) {
+			t.Fatalf("Parse(%q): expected %#v, but %#v", tt.line, expected, args)
+		}
+		if rest := tt.line[parser.Position:]; rest != tt.rest {
+			t.Fatalf("Parse(%q): expected rest %q, but %q", tt.line, tt.rest, rest)
+		}
+	}
+}
+
+func TestEnvLineContinuation(t *testing.T) {
+	// A backslash-newline is removed before words are split, so it can sit
+	// anywhere in a variable reference, as in sh, bash and zsh.
+	vars := map[string]string{"FO": "prefix", "FOO": "whole"}
+	for _, tt := range []struct {
+		line     string
+		expected []string
+	}{
+		{"echo $FO\\\nO", []string{"echo", "whole"}},
+		{"echo \"$FO\\\nO\"", []string{"echo", "whole"}},
+		{"echo $FO\\\n\\\nO", []string{"echo", "whole"}},
+		{"echo ${FO\\\nO}", []string{"echo", "whole"}},
+		{"echo ${\\\nFOO}", []string{"echo", "whole"}},
+		{"echo ${FOO\\\n}", []string{"echo", "whole"}},
+		{"echo $\\\nFOO", []string{"echo", "whole"}},
+		{"echo $\\\n{FOO}", []string{"echo", "whole"}},
+		{"echo $FOO\\\n-x", []string{"echo", "whole-x"}},
+		{"echo '$FO\\\nO'", []string{"echo", "$FO\\\nO"}},
+	} {
+		parser := NewParser()
+		parser.ParseEnv = true
+		parser.Getenv = func(k string) string { return vars[k] }
+		args, err := parser.Parse(tt.line)
+		if err != nil {
+			t.Errorf("Parse(%q): %v", tt.line, err)
+			continue
+		}
+		if !reflect.DeepEqual(args, tt.expected) {
+			t.Errorf("Parse(%q): expected %#v, but %#v", tt.line, tt.expected, args)
+		}
+	}
+}
+
+func TestSubstitutionLineContinuation(t *testing.T) {
+	// "$\<newline>(" is "$(" once the line continuation is removed.
+	parser := NewParser()
+	args, err := parser.Parse("echo $\\\n(ls)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if expected := []string{"echo", "$(ls)"}; !reflect.DeepEqual(args, expected) {
+		t.Fatalf("Expected %#v, but %#v:", expected, args)
+	}
+
+	parser.ParseBacktick = true
+	args, err = parser.Parse("echo $\\\n(echo foo)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if expected := []string{"echo", "foo"}; !reflect.DeepEqual(args, expected) {
+		t.Fatalf("Expected %#v, but %#v:", expected, args)
+	}
+}
+
+func TestParseTokensDefault(t *testing.T) {
 	tests := []struct {
 		line     string
 		want     []string
@@ -1378,9 +1584,6 @@ func TestParseOperatorsDefault(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.line, func(t *testing.T) {
 			for _, p := range []*Parser{NewParser(), {}} {
-				if p.ParseOperators {
-					t.Fatal("operator parsing must be opt-in")
-				}
 				got, err := p.Parse(tt.line)
 				if err != nil || !reflect.DeepEqual(got, tt.want) || p.Position != tt.position {
 					t.Fatalf("Parse(%q) = %#v, %v, Position=%d; want %#v, nil, %d", tt.line, got, err, p.Position, tt.want, tt.position)
@@ -1398,87 +1601,85 @@ func TestParseOperatorsDefault(t *testing.T) {
 	}
 }
 
-func TestParseOperatorsTokens(t *testing.T) {
+func TestParseTokensWordsAndOperators(t *testing.T) {
 	tests := []struct {
 		line string
-		want []string
+		want []Token
 	}{
-		{"", []string{}},
-		{"pg_dump db -U usr -F c > bck.dump", []string{"pg_dump", "db", "-U", "usr", "-F", "c", ">", "bck.dump"}},
-		{"cmd>>out||next 2>&1", []string{"cmd", ">>", "out", "||", "next", "2", ">&", "1"}},
-		{"cmd<<-EOF", []string{"cmd", "<<-", "EOF"}},
-		{"cmd&&next", []string{"cmd", "&&", "next"}},
-		{"cmd||next", []string{"cmd", "||", "next"}},
-		{"cmd;;next", []string{"cmd", ";;", "next"}},
-		{"cmd;&next", []string{"cmd", ";&", "next"}},
-		{"cmd<<EOF", []string{"cmd", "<<", "EOF"}},
-		{"cmd>>out", []string{"cmd", ">>", "out"}},
-		{"cmd<&0", []string{"cmd", "<&", "0"}},
-		{"cmd>&1", []string{"cmd", ">&", "1"}},
-		{"cmd<>file", []string{"cmd", "<>", "file"}},
-		{"cmd>|out", []string{"cmd", ">|", "out"}},
-		{"cmd;next", []string{"cmd", ";", "next"}},
-		{"cmd&next", []string{"cmd", "&", "next"}},
-		{"cmd|next", []string{"cmd", "|", "next"}},
-		{"cmd<in", []string{"cmd", "<", "in"}},
-		{"cmd>out", []string{"cmd", ">", "out"}},
-		{"cmd<<<in &>out ;;&next", []string{"cmd", "<<", "<", "in", "&", ">", "out", ";;", "&", "next"}},
-		{"cmd 10<<-EOF 2>&1 0<in", []string{"cmd", "10", "<<-", "EOF", "2", ">&", "1", "0", "<", "in"}},
-		{"cmd 🍺 10>out|東京", []string{"cmd", "🍺", "10", ">", "out", "|", "東京"}},
-		{"|cmd>out;", []string{"|", "cmd", ">", "out", ";"}},
-		{"cmd \t>\rout\n| next", []string{"cmd", ">", "out", "|", "next"}},
-		{"< < - > > | | & & ; ; &", []string{"<", "<", "-", ">", ">", "|", "|", "&", "&", ";", ";", "&"}},
-		{`cmd "x>y" 'a|b' \; \& \< \> \|`, []string{"cmd", "x>y", "a|b", ";", "&", "<", ">", "|"}},
-		{`""|''>out`, []string{"", "|", "", ">", "out"}},
-		{`cmd 2"">out`, []string{"cmd", "2", ">", "out"}},
-		{`cmd>\>out`, []string{"cmd", ">", ">out"}},
-		{`cmd<"<"`, []string{"cmd", "<", "<"}},
-		{`cmd<\<`, []string{"cmd", "<", "<"}},
-		{`cmd $VALUE>out`, []string{"cmd", "$VALUE", ">", "out"}},
-		{"cmd `raw>text|next`>out", []string{"cmd", "`raw>text|next`", ">", "out"}},
-		{`cmd $(raw>text|next)>out`, []string{"cmd", "$(raw>text|next)", ">", "out"}},
-		{`cmd "(x>y)"|next`, []string{"cmd", "(x>y)", "|", "next"}},
+		{"", []Token{}},
+		{"pg_dump db -U usr -F c > bck.dump", []Token{{Value: "pg_dump"}, {Value: "db"}, {Value: "-U"}, {Value: "usr"}, {Value: "-F"}, {Value: "c"}, {Value: ">", Operator: true}, {Value: "bck.dump"}}},
+		{"cmd>>out||next 2>&1", []Token{{Value: "cmd"}, {Value: ">>", Operator: true}, {Value: "out"}, {Value: "||", Operator: true}, {Value: "next"}, {Value: "2>&", Operator: true}, {Value: "1"}}},
+		{"cmd<<-EOF", []Token{{Value: "cmd"}, {Value: "<<-", Operator: true}, {Value: "EOF"}}},
+		{"cmd&&next", []Token{{Value: "cmd"}, {Value: "&&", Operator: true}, {Value: "next"}}},
+		{"cmd||next", []Token{{Value: "cmd"}, {Value: "||", Operator: true}, {Value: "next"}}},
+		{"cmd;;next", []Token{{Value: "cmd"}, {Value: ";;", Operator: true}, {Value: "next"}}},
+		{"cmd;&next", []Token{{Value: "cmd"}, {Value: ";&", Operator: true}, {Value: "next"}}},
+		{"cmd<<EOF", []Token{{Value: "cmd"}, {Value: "<<", Operator: true}, {Value: "EOF"}}},
+		{"cmd>>out", []Token{{Value: "cmd"}, {Value: ">>", Operator: true}, {Value: "out"}}},
+		{"cmd<&0", []Token{{Value: "cmd"}, {Value: "<&", Operator: true}, {Value: "0"}}},
+		{"cmd>&1", []Token{{Value: "cmd"}, {Value: ">&", Operator: true}, {Value: "1"}}},
+		{"cmd<>file", []Token{{Value: "cmd"}, {Value: "<>", Operator: true}, {Value: "file"}}},
+		{"cmd>|out", []Token{{Value: "cmd"}, {Value: ">|", Operator: true}, {Value: "out"}}},
+		{"cmd;next", []Token{{Value: "cmd"}, {Value: ";", Operator: true}, {Value: "next"}}},
+		{"cmd&next", []Token{{Value: "cmd"}, {Value: "&", Operator: true}, {Value: "next"}}},
+		{"cmd|next", []Token{{Value: "cmd"}, {Value: "|", Operator: true}, {Value: "next"}}},
+		{"cmd<in", []Token{{Value: "cmd"}, {Value: "<", Operator: true}, {Value: "in"}}},
+		{"cmd>out", []Token{{Value: "cmd"}, {Value: ">", Operator: true}, {Value: "out"}}},
+		{"cmd<<<in &>out ;;&next", []Token{{Value: "cmd"}, {Value: "<<", Operator: true}, {Value: "<", Operator: true}, {Value: "in"}, {Value: "&>", Operator: true}, {Value: "out"}, {Value: ";;", Operator: true}, {Value: "&", Operator: true}, {Value: "next"}}},
+		{"cmd 10<<-EOF 2>&1 0<in", []Token{{Value: "cmd"}, {Value: "10<<-", Operator: true}, {Value: "EOF"}, {Value: "2>&", Operator: true}, {Value: "1"}, {Value: "0<", Operator: true}, {Value: "in"}}},
+		{"cmd 🍺 10>out|東京", []Token{{Value: "cmd"}, {Value: "🍺"}, {Value: "10>", Operator: true}, {Value: "out"}, {Value: "|", Operator: true}, {Value: "東京"}}},
+		{"|cmd>out;", []Token{{Value: "|", Operator: true}, {Value: "cmd"}, {Value: ">", Operator: true}, {Value: "out"}, {Value: ";", Operator: true}}},
+		{"cmd \t>\rout\n| next", []Token{{Value: "cmd"}, {Value: ">", Operator: true}, {Value: "out"}, {Value: "|", Operator: true}, {Value: "next"}}},
+		{"< < - > > | | & & ; ; &", []Token{{Value: "<", Operator: true}, {Value: "<", Operator: true}, {Value: "-"}, {Value: ">", Operator: true}, {Value: ">", Operator: true}, {Value: "|", Operator: true}, {Value: "|", Operator: true}, {Value: "&", Operator: true}, {Value: "&", Operator: true}, {Value: ";", Operator: true}, {Value: ";", Operator: true}, {Value: "&", Operator: true}}},
+		{`cmd "x>y" 'a|b' \; \& \< \> \|`, []Token{{Value: "cmd"}, {Value: "x>y"}, {Value: "a|b"}, {Value: ";"}, {Value: "&"}, {Value: "<"}, {Value: ">"}, {Value: "|"}}},
+		{`""|''>out`, []Token{{Value: ""}, {Value: "|", Operator: true}, {Value: ""}, {Value: ">", Operator: true}, {Value: "out"}}},
+		{`cmd 2"">out`, []Token{{Value: "cmd"}, {Value: "2"}, {Value: ">", Operator: true}, {Value: "out"}}},
+		{`cmd>\>out`, []Token{{Value: "cmd"}, {Value: ">", Operator: true}, {Value: ">out"}}},
+		{`cmd<"<"`, []Token{{Value: "cmd"}, {Value: "<", Operator: true}, {Value: "<"}}},
+		{`cmd<\<`, []Token{{Value: "cmd"}, {Value: "<", Operator: true}, {Value: "<"}}},
+		{`cmd $VALUE>out`, []Token{{Value: "cmd"}, {Value: "$VALUE"}, {Value: ">", Operator: true}, {Value: "out"}}},
+		{"cmd `raw>text|next`>out", []Token{{Value: "cmd"}, {Value: "`raw>text|next`"}, {Value: ">", Operator: true}, {Value: "out"}}},
+		{`cmd $(raw>text|next)>out`, []Token{{Value: "cmd"}, {Value: "$(raw>text|next)"}, {Value: ">", Operator: true}, {Value: "out"}}},
+		{`cmd "(x>y)"|next`, []Token{{Value: "cmd"}, {Value: "(x>y)"}, {Value: "|", Operator: true}, {Value: "next"}}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.line, func(t *testing.T) {
 			p := NewParser()
-			p.ParseOperators = true
-			p.Getenv = func(string) string { t.Fatal("ParseOperators must not enable environment expansion"); return "" }
-			got, err := p.Parse(tt.line)
+			p.Getenv = func(string) string { t.Fatal("ParseTokens must not enable environment expansion"); return "" }
+			got, err := p.ParseTokens(tt.line)
 			if err != nil || !reflect.DeepEqual(got, tt.want) || p.Position != -1 {
 				t.Fatalf("Parse(%q) = %#v, %v, Position=%d; want %#v, nil, -1", tt.line, got, err, p.Position, tt.want)
 			}
 			if p.ParseEnv || p.ParseBacktick {
-				t.Fatal("ParseOperators changed expansion options")
+				t.Fatal("ParseTokens changed expansion options")
 			}
 		})
 	}
 }
 
-func TestParseOperatorsExcluded(t *testing.T) {
+func TestParseTokensExcluded(t *testing.T) {
 	tests := []struct {
 		line    string
 		exclude []rune
-		want    []string
+		want    []Token
 	}{
-		{"cmd>out|next", []rune{'>'}, []string{"cmd>out", "|", "next"}},
-		{"cmd>&out|next", []rune{'&'}, []string{"cmd", ">", "&out", "|", "next"}},
-		{"cmd>|out", []rune{'|'}, []string{"cmd", ">", "|out"}},
-		{"cmd<<-EOF", []rune{'-'}, []string{"cmd", "<<", "-EOF"}},
-		{"cmd<>out", []rune{'>'}, []string{"cmd", "<", ">out"}},
-		{"cmd;;&next", []rune{'&'}, []string{"cmd", ";;", "&next"}},
-		{"cmd;&next", []rune{'&'}, []string{"cmd", ";", "&next"}},
-		{"cmd>&1|next", []rune{'>'}, []string{"cmd>", "&", "1", "|", "next"}},
-		{"cmd<in>out", []rune{'<'}, []string{"cmd<in", ">", "out"}},
-		{"cmd>out|next", []rune{';', '&', '|', '<', '>'}, []string{"cmd>out|next"}},
-		{"cmd\targ>out", []rune{'\t'}, []string{"cmd\targ", ">", "out"}},
+		{"cmd>out|next", []rune{'>'}, []Token{{Value: "cmd>out"}, {Value: "|", Operator: true}, {Value: "next"}}},
+		{"cmd>&out|next", []rune{'&'}, []Token{{Value: "cmd"}, {Value: ">", Operator: true}, {Value: "&out"}, {Value: "|", Operator: true}, {Value: "next"}}},
+		{"cmd>|out", []rune{'|'}, []Token{{Value: "cmd"}, {Value: ">", Operator: true}, {Value: "|out"}}},
+		{"cmd<<-EOF", []rune{'-'}, []Token{{Value: "cmd"}, {Value: "<<", Operator: true}, {Value: "-EOF"}}},
+		{"cmd<>out", []rune{'>'}, []Token{{Value: "cmd"}, {Value: "<", Operator: true}, {Value: ">out"}}},
+		{"cmd;;&next", []rune{'&'}, []Token{{Value: "cmd"}, {Value: ";;", Operator: true}, {Value: "&next"}}},
+		{"cmd;&next", []rune{'&'}, []Token{{Value: "cmd"}, {Value: ";", Operator: true}, {Value: "&next"}}},
+		{"cmd>&1|next", []rune{'>'}, []Token{{Value: "cmd>"}, {Value: "&", Operator: true}, {Value: "1"}, {Value: "|", Operator: true}, {Value: "next"}}},
+		{"cmd<in>out", []rune{'<'}, []Token{{Value: "cmd<in"}, {Value: ">", Operator: true}, {Value: "out"}}},
+		{"cmd>out|next", []rune{';', '&', '|', '<', '>'}, []Token{{Value: "cmd>out|next"}}},
+		{"cmd\targ>out", []rune{'\t'}, []Token{{Value: "cmd\targ"}, {Value: ">", Operator: true}, {Value: "out"}}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.line+string(tt.exclude), func(t *testing.T) {
 			p := NewParser()
-			p.ParseOperators = true
 			p.SetExcludeSeparators(tt.exclude...)
-			got, err := p.Parse(tt.line)
+			got, err := p.ParseTokens(tt.line)
 			if err != nil || !reflect.DeepEqual(got, tt.want) || p.Position != -1 {
 				t.Fatalf("Parse = %#v, %v, Position=%d; want %#v, nil, -1", got, err, p.Position, tt.want)
 			}
@@ -1489,26 +1690,26 @@ func TestParseOperatorsExcluded(t *testing.T) {
 	}
 }
 
-func TestParseOperatorsWithEnvs(t *testing.T) {
+func TestParseTokensWithEnvs(t *testing.T) {
 	tests := []struct {
-		line               string
-		wantEnvs, wantArgs []string
+		line     string
+		wantEnvs []string
+		wantArgs []Token
 	}{
-		{">out A=1 cmd", []string{}, []string{">", "out", "A=1", "cmd"}},
-		{"A=1 cmd|B=2 next", []string{"A=1"}, []string{"cmd", "|", "B=2", "next"}},
-		{`A=1 cmd "x>y" \| z>out`, []string{"A=1"}, []string{"cmd", "x>y", "|", "z", ">", "out"}},
-		{"A=1|B=2 next", []string{"A=1"}, []string{"|", "B=2", "next"}},
-		{"A=1 B=2", []string{"A=1", "B=2"}, []string{}},
-		{"A=1;B=2&&C=3", []string{"A=1"}, []string{";", "B=2", "&&", "C=3"}},
-		{`"A=1"|B=2`, []string{}, []string{"A=1", "|", "B=2"}},
-		{`A\=1|B=2`, []string{}, []string{"A=1", "|", "B=2"}},
-		{"", []string{}, []string{}},
+		{">out A=1 cmd", []string{}, []Token{{Value: ">", Operator: true}, {Value: "out"}, {Value: "A=1"}, {Value: "cmd"}}},
+		{"A=1 cmd|B=2 next", []string{"A=1"}, []Token{{Value: "cmd"}, {Value: "|", Operator: true}, {Value: "B=2"}, {Value: "next"}}},
+		{`A=1 cmd "x>y" \| z>out`, []string{"A=1"}, []Token{{Value: "cmd"}, {Value: "x>y"}, {Value: "|"}, {Value: "z"}, {Value: ">", Operator: true}, {Value: "out"}}},
+		{"A=1|B=2 next", []string{"A=1"}, []Token{{Value: "|", Operator: true}, {Value: "B=2"}, {Value: "next"}}},
+		{"A=1 B=2", []string{"A=1", "B=2"}, []Token{}},
+		{"A=1;B=2&&C=3", []string{"A=1"}, []Token{{Value: ";", Operator: true}, {Value: "B=2"}, {Value: "&&", Operator: true}, {Value: "C=3"}}},
+		{`"A=1"|B=2`, []string{}, []Token{{Value: "A=1"}, {Value: "|", Operator: true}, {Value: "B=2"}}},
+		{`A\=1|B=2`, []string{}, []Token{{Value: "A=1"}, {Value: "|", Operator: true}, {Value: "B=2"}}},
+		{"", []string{}, []Token{}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.line, func(t *testing.T) {
 			p := NewParser()
-			p.ParseOperators = true
-			envs, args, err := p.ParseWithEnvs(tt.line)
+			envs, args, err := p.ParseTokensWithEnvs(tt.line)
 			if err != nil || !reflect.DeepEqual(envs, tt.wantEnvs) || !reflect.DeepEqual(args, tt.wantArgs) || p.Position != -1 {
 				t.Fatalf("ParseWithEnvs = %#v, %#v, %v, Position=%d; want %#v, %#v, nil, -1", envs, args, err, p.Position, tt.wantEnvs, tt.wantArgs)
 			}
@@ -1516,36 +1717,36 @@ func TestParseOperatorsWithEnvs(t *testing.T) {
 	}
 }
 
-func TestParseOperatorsExpansion(t *testing.T) {
+func TestParseTokensExpansion(t *testing.T) {
 	env := map[string]string{"VALUE": "a b", "OPS": "x>y|z&&w;v<q", "FD": "10", "ASSIGN": "B=2", "LITERAL": "$(text)|`text`"}
 	tests := []struct {
-		line               string
-		wantEnvs, wantArgs []string
+		line     string
+		wantEnvs []string
+		wantArgs []Token
 	}{
-		{"A=1 cmd|B=$VALUE next", []string{"A=1"}, []string{"cmd", "|", "B=a", "b", "next"}},
-		{">out B=$VALUE next", []string{}, []string{">", "out", "B=a", "b", "next"}},
-		{"A=1|B=$VALUE next", []string{"A=1"}, []string{"|", "B=a", "b", "next"}},
-		{"A=$VALUE>out B=$VALUE", []string{"A=a b"}, []string{">", "out", "B=a", "b"}},
-		{"cmd $OPS>out", []string{}, []string{"cmd", "x>y|z&&w;v<q", ">", "out"}},
-		{"cmd $FD>&1", []string{}, []string{"cmd", "10", ">&", "1"}},
-		{"$ASSIGN|next", []string{}, []string{"B=2", "|", "next"}},
-		{"cmd $LITERAL>out", []string{}, []string{"cmd", "$(text)|`text`", ">", "out"}},
-		{`A=1 cmd|B="$VALUE" next`, []string{"A=1"}, []string{"cmd", "|", "B=a b", "next"}},
+		{"A=1 cmd|B=$VALUE next", []string{"A=1"}, []Token{{Value: "cmd"}, {Value: "|", Operator: true}, {Value: "B=a"}, {Value: "b"}, {Value: "next"}}},
+		{">out B=$VALUE next", []string{}, []Token{{Value: ">", Operator: true}, {Value: "out"}, {Value: "B=a"}, {Value: "b"}, {Value: "next"}}},
+		{"A=1|B=$VALUE next", []string{"A=1"}, []Token{{Value: "|", Operator: true}, {Value: "B=a"}, {Value: "b"}, {Value: "next"}}},
+		{"A=$VALUE>out B=$VALUE", []string{"A=a b"}, []Token{{Value: ">", Operator: true}, {Value: "out"}, {Value: "B=a"}, {Value: "b"}}},
+		{"cmd $OPS>out", []string{}, []Token{{Value: "cmd"}, {Value: "x>y|z&&w;v<q"}, {Value: ">", Operator: true}, {Value: "out"}}},
+		{"cmd $FD>&1", []string{}, []Token{{Value: "cmd"}, {Value: "10"}, {Value: ">&", Operator: true}, {Value: "1"}}},
+		{"$ASSIGN|next", []string{}, []Token{{Value: "B=2"}, {Value: "|", Operator: true}, {Value: "next"}}},
+		{"cmd $LITERAL>out", []string{}, []Token{{Value: "cmd"}, {Value: "$(text)|`text`"}, {Value: ">", Operator: true}, {Value: "out"}}},
+		{`A=1 cmd|B="$VALUE" next`, []string{"A=1"}, []Token{{Value: "cmd"}, {Value: "|", Operator: true}, {Value: "B=a b"}, {Value: "next"}}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.line, func(t *testing.T) {
 			p := NewParser()
-			p.ParseOperators = true
 			p.ParseEnv = true
 			p.Getenv = func(k string) string { return env[k] }
-			envs, args, err := p.ParseWithEnvs(tt.line)
+			envs, args, err := p.ParseTokensWithEnvs(tt.line)
 			if err != nil || !reflect.DeepEqual(envs, tt.wantEnvs) || !reflect.DeepEqual(args, tt.wantArgs) || p.Position != -1 {
 				t.Fatalf("ParseWithEnvs = %#v, %#v, %v, Position=%d; want %#v, %#v, nil, -1", envs, args, err, p.Position, tt.wantEnvs, tt.wantArgs)
 			}
 			// Parse uses the same tokenizer, without assignment-position semantics.
 			if tt.line == "cmd $OPS>out" {
-				got, err := p.Parse(tt.line)
-				if err != nil || !reflect.DeepEqual(got, []string{"cmd", "x>y|z&&w;v<q", ">", "out"}) || p.Position != -1 {
+				got, err := p.ParseTokens(tt.line)
+				if err != nil || !reflect.DeepEqual(got, []Token{{Value: "cmd"}, {Value: "x>y|z&&w;v<q"}, {Value: ">", Operator: true}, {Value: "out"}}) || p.Position != -1 {
 					t.Fatalf("Parse expansion = %#v, %v, Position=%d", got, err, p.Position)
 				}
 			}
@@ -1553,27 +1754,25 @@ func TestParseOperatorsExpansion(t *testing.T) {
 	}
 }
 
-func TestParseOperatorsComments(t *testing.T) {
+func TestParseTokensComments(t *testing.T) {
 	p := NewParser()
-	p.ParseOperators = true
 	p.ParseComment = true
-	got, err := p.Parse("cmd># ignored > |\nnext|\"#literal\" x#word")
-	want := []string{"cmd", ">", "next", "|", "#literal", "x#word"}
+	got, err := p.ParseTokens("cmd># ignored > |\nnext|\"#literal\" x#word")
+	want := []Token{{Value: "cmd"}, {Value: ">", Operator: true}, {Value: "next"}, {Value: "|", Operator: true}, {Value: "#literal"}, {Value: "x#word"}}
 	if err != nil || !reflect.DeepEqual(got, want) || p.Position != -1 {
 		t.Fatalf("Parse = %#v, %v, Position=%d; want %#v, nil, -1", got, err, p.Position, want)
 	}
 }
 
-func TestParseOperatorsErrors(t *testing.T) {
+func TestParseTokensErrors(t *testing.T) {
 	for _, line := range []string{"cmd|\"unterminated", "cmd>'unterminated", "cmd|`unterminated", "cmd>$(unterminated", "cmd>(raw)", "cmd>)", "cmd>out\\"} {
 		t.Run(line, func(t *testing.T) {
 			p := NewParser()
-			p.ParseOperators = true
-			args, err := p.Parse(line)
+			args, err := p.ParseTokens(line)
 			if err == nil || err.Error() != "invalid command line string" || args != nil {
 				t.Fatalf("Parse = %#v, %v; want nil, invalid command line string", args, err)
 			}
-			envs, args, err := p.ParseWithEnvs(line)
+			envs, args, err := p.ParseTokensWithEnvs(line)
 			if err == nil || err.Error() != "invalid command line string" || envs != nil || args != nil {
 				t.Fatalf("ParseWithEnvs = %#v, %#v, %v; want nil, nil, invalid command line string", envs, args, err)
 			}
@@ -1581,17 +1780,21 @@ func TestParseOperatorsErrors(t *testing.T) {
 	}
 }
 
-func TestParseOperatorsReuse(t *testing.T) {
+func TestParseTokensReuse(t *testing.T) {
 	p := NewParser()
-	for _, enabled := range []bool{false, true, false} {
-		p.ParseOperators = enabled
-		got, err := p.Parse("cmd>out")
-		want, position := []string{"cmd"}, 3
-		if enabled {
-			want, position = []string{"cmd", ">", "out"}, -1
+	for i := 0; i < 3; i++ {
+		words, err := p.Parse("cmd>out")
+		if err != nil || !reflect.DeepEqual(words, []string{"cmd"}) || p.Position != 3 {
+			t.Fatalf("legacy %#v %v pos=%d", words, err, p.Position)
 		}
-		if err != nil || !reflect.DeepEqual(got, want) || p.Position != position {
-			t.Fatalf("enabled=%v: %#v, %v, Position=%d; want %#v, nil, %d", enabled, got, err, p.Position, want, position)
+		got, err := p.ParseTokens("cmd>out")
+		want := []Token{{Value: "cmd"}, {Value: ">", Operator: true}, {Value: "out"}}
+		if err != nil || !reflect.DeepEqual(got, want) || p.Position != -1 {
+			t.Fatalf("tokens %#v %v pos=%d", got, err, p.Position)
+		}
+		got, err = p.ParseTokens(`cmd|"unterminated`)
+		if err == nil || got != nil || p.Position != -1 {
+			t.Fatalf("error %#v %v pos=%d", got, err, p.Position)
 		}
 	}
 }
