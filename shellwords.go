@@ -5,6 +5,7 @@ import (
 	"os"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 )
 
 var (
@@ -28,24 +29,50 @@ func isEnvNameRune(r rune) bool {
 }
 
 // parseEnvName parses the variable reference that follows a '$' at the start
-// of s, either NAME or {NAME}. It returns the name and the number of bytes
-// consumed, or ok == false if s does not start with a reference.
+// of s, either NAME or {NAME}. A line continuation (backslash-newline) can
+// appear anywhere in it and is skipped, as in a shell. It returns the name and
+// the number of bytes of s consumed, or ok == false if s does not start with a
+// reference.
 func parseEnvName(s string) (name string, n int, ok bool) {
-	if strings.HasPrefix(s, "{") {
-		end := strings.IndexFunc(s[1:], func(r rune) bool { return !isEnvNameRune(r) })
-		if end <= 0 || s[1+end] != '}' {
+	// next returns the offset of the first byte at or after i that is not
+	// part of a line continuation.
+	next := func(i int) int {
+		for strings.HasPrefix(s[i:], "\\\n") {
+			i += 2
+		}
+		return i
+	}
+	braced := strings.HasPrefix(s[next(0):], "{")
+	if braced {
+		n = next(0) + 1
+	}
+	// The name is s[start:end] without its continuations. Only name runes
+	// and skipped continuations lie in between, so removing every
+	// backslash-newline is exact, and the common case allocates nothing.
+	start := next(n)
+	end := start
+	for {
+		i := next(n)
+		r, size := utf8.DecodeRuneInString(s[i:])
+		if size == 0 || !isEnvNameRune(r) {
+			break
+		}
+		n = i + size
+		end = n
+	}
+	name = strings.ReplaceAll(s[start:end], "\\\n", "")
+	if braced {
+		n = next(n)
+		// An empty name, as in ${}, is not a reference.
+		if end == start || n >= len(s) || s[n] != '}' {
 			return "", 0, false
 		}
-		return s[1 : 1+end], end + 2, true
+		return name, n + 1, true
 	}
-	end := strings.IndexFunc(s, func(r rune) bool { return !isEnvNameRune(r) })
-	if end < 0 {
-		end = len(s)
-	}
-	if end == 0 {
+	if end == start {
 		return "", 0, false
 	}
-	return s[:end], end, true
+	return name, n, true
 }
 
 type Parser struct {
@@ -139,6 +166,9 @@ func (p *Parser) parse(line string, withQuotedAt bool) ([]string, []int, error) 
 	afterDollar := false
 	// Byte offset in line up to which characters were already consumed.
 	skip := 0
+	// Number of line continuation characters dropped inside the pending
+	// token, so a redirect prefix can still point at its source offset.
+	continued := 0
 
 	getenv := p.Getenv
 	if getenv == nil {
@@ -161,6 +191,7 @@ func (p *Parser) parse(line string, withQuotedAt bool) ([]string, []int, error) 
 		tokenQuoted = false
 		substituted = false
 		quotedAt = -1
+		continued = 0
 		if withQuotedAt && !assignPos {
 			quotedAt = 0
 		}
@@ -192,6 +223,15 @@ loop:
 
 		if escaped {
 			escaped = false
+			// A backslash-newline is a line continuation: both characters
+			// are removed, as if they were never there.
+			if r == '\n' && !backQuote && !dollarQuote {
+				if len(buf) > 0 {
+					continued += 2
+				}
+				afterDollar = prevDollar
+				continue
+			}
 			tokenQuoted = true
 			markQuoted()
 			if backQuote || dollarQuote {
@@ -222,6 +262,9 @@ loop:
 				buf = append(buf, '\\')
 			} else {
 				escaped = true
+				// Keep a '$' before a line continuation, so that
+				// "$\<newline>(" still opens a substitution.
+				afterDollar = prevDollar
 			}
 			continue
 		}
@@ -367,7 +410,7 @@ loop:
 						}
 					}
 					if isDigits {
-						i -= len(buf)
+						i -= len(buf) + continued
 						got = argNo
 					}
 				}
