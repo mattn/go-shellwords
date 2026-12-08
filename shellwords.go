@@ -46,27 +46,32 @@ func parseEnvName(s string) (name string, n int, ok bool) {
 	if braced {
 		n = next(0) + 1
 	}
-	var b []byte
+	// The name is s[start:end] without its continuations. Only name runes
+	// and skipped continuations lie in between, so removing every
+	// backslash-newline is exact, and the common case allocates nothing.
+	start := next(n)
+	end := start
 	for {
 		i := next(n)
 		r, size := utf8.DecodeRuneInString(s[i:])
 		if size == 0 || !isEnvNameRune(r) {
 			break
 		}
-		b = append(b, s[i:i+size]...)
 		n = i + size
+		end = n
 	}
+	name = strings.ReplaceAll(s[start:end], "\\\n", "")
 	if braced {
 		n = next(n)
 		if n >= len(s) || s[n] != '}' {
 			return "", 0, false
 		}
-		return string(b), n + 1, true
+		return name, n + 1, true
 	}
-	if len(b) == 0 {
+	if end == start {
 		return "", 0, false
 	}
-	return string(b), n, true
+	return name, n, true
 }
 
 type Parser struct {
