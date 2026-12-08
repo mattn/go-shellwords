@@ -1405,3 +1405,57 @@ func TestRedirectPrefixWithLineContinuation(t *testing.T) {
 		}
 	}
 }
+
+func TestEnvLineContinuation(t *testing.T) {
+	// A backslash-newline is removed before words are split, so it can sit
+	// anywhere in a variable reference, as in sh, bash and zsh.
+	vars := map[string]string{"FO": "prefix", "FOO": "whole"}
+	for _, tt := range []struct {
+		line     string
+		expected []string
+	}{
+		{"echo $FO\\\nO", []string{"echo", "whole"}},
+		{"echo \"$FO\\\nO\"", []string{"echo", "whole"}},
+		{"echo $FO\\\n\\\nO", []string{"echo", "whole"}},
+		{"echo ${FO\\\nO}", []string{"echo", "whole"}},
+		{"echo ${\\\nFOO}", []string{"echo", "whole"}},
+		{"echo ${FOO\\\n}", []string{"echo", "whole"}},
+		{"echo $\\\nFOO", []string{"echo", "whole"}},
+		{"echo $\\\n{FOO}", []string{"echo", "whole"}},
+		{"echo $FOO\\\n-x", []string{"echo", "whole-x"}},
+		{"echo '$FO\\\nO'", []string{"echo", "$FO\\\nO"}},
+	} {
+		parser := NewParser()
+		parser.ParseEnv = true
+		parser.Getenv = func(k string) string { return vars[k] }
+		args, err := parser.Parse(tt.line)
+		if err != nil {
+			t.Errorf("Parse(%q): %v", tt.line, err)
+			continue
+		}
+		if !reflect.DeepEqual(args, tt.expected) {
+			t.Errorf("Parse(%q): expected %#v, but %#v", tt.line, tt.expected, args)
+		}
+	}
+}
+
+func TestSubstitutionLineContinuation(t *testing.T) {
+	// "$\<newline>(" is "$(" once the line continuation is removed.
+	parser := NewParser()
+	args, err := parser.Parse("echo $\\\n(ls)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if expected := []string{"echo", "$(ls)"}; !reflect.DeepEqual(args, expected) {
+		t.Fatalf("Expected %#v, but %#v:", expected, args)
+	}
+
+	parser.ParseBacktick = true
+	args, err = parser.Parse("echo $\\\n(echo foo)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if expected := []string{"echo", "foo"}; !reflect.DeepEqual(args, expected) {
+		t.Fatalf("Expected %#v, but %#v:", expected, args)
+	}
+}

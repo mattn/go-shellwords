@@ -5,6 +5,7 @@ import (
 	"os"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 )
 
 var (
@@ -28,24 +29,44 @@ func isEnvNameRune(r rune) bool {
 }
 
 // parseEnvName parses the variable reference that follows a '$' at the start
-// of s, either NAME or {NAME}. It returns the name and the number of bytes
-// consumed, or ok == false if s does not start with a reference.
+// of s, either NAME or {NAME}. A line continuation (backslash-newline) can
+// appear anywhere in it and is skipped, as in a shell. It returns the name and
+// the number of bytes of s consumed, or ok == false if s does not start with a
+// reference.
 func parseEnvName(s string) (name string, n int, ok bool) {
-	if strings.HasPrefix(s, "{") {
-		end := strings.IndexFunc(s[1:], func(r rune) bool { return !isEnvNameRune(r) })
-		if end < 0 || s[1+end] != '}' {
+	// next returns the offset of the first byte at or after i that is not
+	// part of a line continuation.
+	next := func(i int) int {
+		for strings.HasPrefix(s[i:], "\\\n") {
+			i += 2
+		}
+		return i
+	}
+	braced := strings.HasPrefix(s[next(0):], "{")
+	if braced {
+		n = next(0) + 1
+	}
+	var b []byte
+	for {
+		i := next(n)
+		r, size := utf8.DecodeRuneInString(s[i:])
+		if size == 0 || !isEnvNameRune(r) {
+			break
+		}
+		b = append(b, s[i:i+size]...)
+		n = i + size
+	}
+	if braced {
+		n = next(n)
+		if n >= len(s) || s[n] != '}' {
 			return "", 0, false
 		}
-		return s[1 : 1+end], end + 2, true
+		return string(b), n + 1, true
 	}
-	end := strings.IndexFunc(s, func(r rune) bool { return !isEnvNameRune(r) })
-	if end < 0 {
-		end = len(s)
-	}
-	if end == 0 {
+	if len(b) == 0 {
 		return "", 0, false
 	}
-	return s[:end], end, true
+	return string(b), n, true
 }
 
 type Parser struct {
@@ -197,6 +218,7 @@ loop:
 				if len(buf) > 0 {
 					continued += 2
 				}
+				afterDollar = prevDollar
 				continue
 			}
 			tokenQuoted = true
@@ -229,6 +251,9 @@ loop:
 				buf = append(buf, '\\')
 			} else {
 				escaped = true
+				// Keep a '$' before a line continuation, so that
+				// "$\<newline>(" still opens a substitution.
+				afterDollar = prevDollar
 			}
 			continue
 		}
