@@ -1614,3 +1614,48 @@ func TestNestedSubstitution(t *testing.T) {
 		t.Fatalf("Expected %#v, but %#v", expected, args)
 	}
 }
+
+func TestQuotedParenInSubstitution(t *testing.T) {
+	// A quoted '(' or ')' inside $(...) is part of the command, as in sh.
+	for _, tt := range []struct {
+		line     string
+		expected []string
+	}{
+		{`echo $(echo ")")`, []string{"echo", `$(echo ")")`}},
+		{`echo $(echo ')') x`, []string{"echo", `$(echo ')')`, "x"}},
+		{`echo $(grep "(" f)`, []string{"echo", `$(grep "(" f)`}},
+		{`echo $(echo "it's)")`, []string{"echo", `$(echo "it's)")`}},
+		{`echo $(echo 'a\')`, []string{"echo", `$(echo 'a\')`}},
+		{`echo $(echo "a\")")`, []string{"echo", `$(echo "a\")")`}},
+		{`echo $(echo \))`, []string{"echo", `$(echo \))`}},
+	} {
+		args, err := Parse(tt.line)
+		if err != nil {
+			t.Errorf("Parse(%q): %v", tt.line, err)
+			continue
+		}
+		if !reflect.DeepEqual(args, tt.expected) {
+			t.Errorf("Parse(%q): expected %#v, but %#v", tt.line, tt.expected, args)
+		}
+	}
+
+	// A quote that is not closed leaves the substitution open.
+	for _, line := range []string{`echo $(echo ")"`, `echo $(echo ')'`, `echo $(echo ")`} {
+		if args, err := Parse(line); err == nil {
+			t.Errorf("Parse(%q): expected an error, but %#v", line, args)
+		}
+	}
+
+	if runtime.GOOS == "windows" {
+		t.Skip("requires sh")
+	}
+	parser := NewParser()
+	parser.ParseBacktick = true
+	args, err := parser.Parse(`echo $(printf '%s)' a) b`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if expected := []string{"echo", "a)", "b"}; !reflect.DeepEqual(args, expected) {
+		t.Fatalf("Expected %#v, but %#v", expected, args)
+	}
+}
