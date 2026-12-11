@@ -1571,3 +1571,46 @@ func TestSubstitutionLineContinuation(t *testing.T) {
 		t.Fatalf("Expected %#v, but %#v:", expected, args)
 	}
 }
+
+func TestNestedSubstitution(t *testing.T) {
+	// A '(' inside $(...) opens a nested group, so the substitution ends
+	// only at the matching ')', as in sh.
+	for _, tt := range []struct {
+		line     string
+		expected []string
+	}{
+		{`echo $(dirname $(pwd))`, []string{"echo", "$(dirname $(pwd))"}},
+		{`echo a$(b $(c) d)e f`, []string{"echo", "a$(b $(c) d)e", "f"}},
+		{`echo $(a $(b $(c)))`, []string{"echo", "$(a $(b $(c)))"}},
+		{`echo $((1 + 2))`, []string{"echo", "$((1 + 2))"}},
+	} {
+		args, err := Parse(tt.line)
+		if err != nil {
+			t.Errorf("Parse(%q): %v", tt.line, err)
+			continue
+		}
+		if !reflect.DeepEqual(args, tt.expected) {
+			t.Errorf("Parse(%q): expected %#v, but %#v", tt.line, tt.expected, args)
+		}
+	}
+
+	// A nested group that is not closed leaves the substitution open.
+	for _, line := range []string{`echo $(a $(b)`, `echo $(a (b)`, `echo $(a) b)`} {
+		if args, err := Parse(line); err == nil {
+			t.Errorf("Parse(%q): expected an error, but %#v", line, args)
+		}
+	}
+
+	if runtime.GOOS == "windows" {
+		t.Skip("requires sh")
+	}
+	parser := NewParser()
+	parser.ParseBacktick = true
+	args, err := parser.Parse(`echo $(echo $(echo foo)bar) baz`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if expected := []string{"echo", "foobar", "baz"}; !reflect.DeepEqual(args, expected) {
+		t.Fatalf("Expected %#v, but %#v", expected, args)
+	}
+}

@@ -143,6 +143,8 @@ func (p *Parser) parse(line string, withQuotedAt bool) ([]string, []int, error) 
 	buf := make([]byte, 0, len(line))
 	var escaped, doubleQuoted, singleQuoted, backQuote, dollarQuote, comment bool
 	var backtick []byte
+	// Number of '(' inside the open $(...) that are not closed yet.
+	dollarDepth := 0
 
 	pos := -1
 	got := argNo
@@ -316,6 +318,12 @@ loop:
 
 		case ')':
 			if !singleQuoted && !doubleQuoted && !backQuote {
+				// This closes a nested group, as in $(dirname $(pwd)),
+				// not the substitution itself.
+				if dollarQuote && dollarDepth > 0 {
+					dollarDepth--
+					break
+				}
 				if p.ParseBacktick {
 					// Security fix:
 					// A bare ')' must never open dollarQuote state.
@@ -361,7 +369,13 @@ loop:
 
 		case '(':
 			if !singleQuoted && !doubleQuoted && !backQuote {
-				if !dollarQuote && prevDollar {
+				if dollarQuote {
+					// A nested $( or ( is part of the command, so the
+					// substitution ends only at the matching ')'.
+					dollarDepth++
+					break
+				}
+				if prevDollar {
 					dollarQuote = true
 					if p.ParseBacktick && quotedAt < 0 {
 						quotedAt = len(buf) - 1
