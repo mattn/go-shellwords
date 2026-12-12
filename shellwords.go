@@ -450,8 +450,9 @@ loop:
 				} else {
 					// Split the value into fields, but never interpret its
 					// contents as shell syntax.
-					for _, c := range value {
-						if isSpace(c) && !p.isExcluded(c) {
+					for i := 0; i < len(value); i++ {
+						c := value[i]
+						if isSpace(rune(c)) && !p.isExcluded(rune(c)) {
 							flush()
 							// The rest of the token still comes from a word
 							// with an expansion before it, so it can never
@@ -460,7 +461,7 @@ loop:
 							continue
 						}
 						markQuoted()
-						buf = append(buf, string(c)...)
+						buf = append(buf, c)
 						if got == argNo {
 							got = argSingle
 						}

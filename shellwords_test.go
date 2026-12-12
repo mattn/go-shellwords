@@ -596,6 +596,7 @@ func TestEnvQuoteBoundaries(t *testing.T) {
 		{`$FOO x`, "a;b", []string{"a;b", "x"}},
 		{`$FOO x`, "a|b&c<d>e", []string{"a|b&c<d>e", "x"}},
 		{`$FOO`, `a\tb`, []string{`a\tb`}},
+		{`$FOO`, "a\xff b\uFFFD", []string{"a\xff", "b\uFFFD"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.line+"/"+tt.value, func(t *testing.T) {
