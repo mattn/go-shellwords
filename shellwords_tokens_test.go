@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"testing"
 )
 
@@ -398,5 +399,120 @@ func TestParseTokensEveryOperatorExclusion(t *testing.T) {
 				t.Fatalf("%#v %v want %#v", got, err, tt.want)
 			}
 		})
+	}
+}
+
+// Nested substitutions are one word until their outer closing parenthesis.
+// Operators inside a disabled substitution remain literal source data.
+func TestParseTokensNestedSubstitution(t *testing.T) {
+	for _, tt := range []struct {
+		line string
+		want []Token
+	}{
+		{`cmd $(a $(b)|c) 2>&1 | "|"`, []Token{{Value: "cmd"}, {Value: "$(a $(b)|c)"}, {Value: "2>&", Operator: true}, {Value: "1"}, {Value: "|", Operator: true}, {Value: "|"}}},
+		{`cmd $(a (b)) $(c (d))`, []Token{{Value: "cmd"}, {Value: "$(a (b))"}, {Value: "$(c (d))"}}},
+		{`cmd $((1 + 2))>out`, []Token{{Value: "cmd"}, {Value: "$((1 + 2))"}, {Value: ">", Operator: true}, {Value: "out"}}},
+		{`cmd $(a $(b)#x)>out # ignored`, []Token{{Value: "cmd"}, {Value: "$(a $(b)#x)"}, {Value: ">", Operator: true}, {Value: "out"}}},
+		{"cmd $\\\n(a $(b)) 0010<\\\n<-EOF", []Token{{Value: "cmd"}, {Value: "$(a $(b))"}, {Value: "0010<<-", Operator: true}, {Value: "EOF"}}},
+		{`cmd '$(a $(b))'2>&1`, []Token{{Value: "cmd"}, {Value: "$(a $(b))2"}, {Value: ">&", Operator: true}, {Value: "1"}}},
+	} {
+		t.Run(tt.line, func(t *testing.T) {
+			p := NewParser()
+			p.ParseBacktick = false
+			p.ParseEnv = true
+			p.ParseComment = true
+			p.Getenv = func(string) string { t.Fatal("disabled nested body must not expand"); return "" }
+			got, err := p.ParseTokens(tt.line)
+			if err != nil || !reflect.DeepEqual(got, tt.want) || p.Position != -1 {
+				t.Fatalf("tokens=%#v error=%v Position=%d want=%#v", got, err, p.Position, tt.want)
+			}
+		})
+	}
+	p := NewParser()
+	envs, tokens, err := p.ParseTokensWithEnvs(`A=$(a $(b)) cmd 2>&1`)
+	want := []Token{{Value: "cmd"}, {Value: "2>&", Operator: true}, {Value: "1"}}
+	if err != nil || !reflect.DeepEqual(envs, []string{"A=$(a $(b))"}) || !reflect.DeepEqual(tokens, want) || p.Position != -1 {
+		t.Fatalf("envs=%#v tokens=%#v error=%v Position=%d", envs, tokens, err, p.Position)
+	}
+	// A separator exclusion still takes priority after the outer close.
+	p.SetExcludeSeparators('>')
+	tokens, err = p.ParseTokens(`cmd $(a $(b))>out|next`)
+	want = []Token{{Value: "cmd"}, {Value: "$(a $(b))>out"}, {Value: "|", Operator: true}, {Value: "next"}}
+	if err != nil || !reflect.DeepEqual(tokens, want) {
+		t.Fatalf("excluded: %#v %v", tokens, err)
+	}
+}
+
+func TestParseTokensNestedSubstitutionEnabled(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("requires sh")
+	}
+	for _, tt := range []struct {
+		line string
+		want []Token
+	}{
+		{`cmd $(printf '%s' $(printf 2))>&1`, []Token{{Value: "cmd"}, {Value: "2"}, {Value: ">&", Operator: true}, {Value: "1"}}},
+		{`cmd $(printf '%s' $(printf '|'))|"|"`, []Token{{Value: "cmd"}, {Value: "|"}, {Value: "|", Operator: true}, {Value: "|"}}},
+		{`cmd $(printf '%s' $(printf hello)) $(printf '%s' $(printf world))`, []Token{{Value: "cmd"}, {Value: "hello"}, {Value: "world"}}},
+	} {
+		t.Run(tt.line, func(t *testing.T) {
+			p := NewParser()
+			p.ParseBacktick = true
+			got, err := p.ParseTokens(tt.line)
+			if err != nil || !reflect.DeepEqual(got, tt.want) || p.Position != -1 {
+				t.Fatalf("tokens=%#v error=%v Position=%d want=%#v", got, err, p.Position, tt.want)
+			}
+		})
+	}
+	p := NewParser()
+	p.ParseBacktick = true
+	for _, tt := range []struct {
+		line string
+		envs []string
+		want []Token
+	}{
+		{`A=$(printf '%s' $(printf hello)) cmd 2>&1`, []string{"A=hello"}, []Token{{Value: "cmd"}, {Value: "2>&", Operator: true}, {Value: "1"}}},
+		{`$(printf '%s' $(printf A))=1 cmd`, []string{}, []Token{{Value: "A=1"}, {Value: "cmd"}}},
+		{`$(printf '%s' $(printf '')) A=1 cmd`, []string{}, []Token{{Value: "A=1"}, {Value: "cmd"}}},
+	} {
+		t.Run(tt.line, func(t *testing.T) {
+			envs, got, err := p.ParseTokensWithEnvs(tt.line)
+			if err != nil || !reflect.DeepEqual(envs, tt.envs) || !reflect.DeepEqual(got, tt.want) || p.Position != -1 {
+				t.Fatalf("envs=%#v tokens=%#v error=%v Position=%d", envs, got, err, p.Position)
+			}
+		})
+	}
+}
+
+func TestParseTokensNestedErrorsAndReuse(t *testing.T) {
+	for _, enabled := range []bool{false, true} {
+		for _, line := range []string{`)`, `cmd $(printf '%s' $(printf hello)`, `cmd $(a (b)`, `cmd $(printf hello) )`} {
+			p := NewParser()
+			p.ParseBacktick = enabled
+			p.Position = 73
+			tokens, err := p.ParseTokens(line)
+			if tokens != nil || err == nil || p.Position != 73 {
+				t.Fatalf("ParseTokens(%q), enabled=%v: %#v %v %d", line, enabled, tokens, err, p.Position)
+			}
+			envs, tokens, err := p.ParseTokensWithEnvs(line)
+			if envs != nil || tokens != nil || err == nil || p.Position != 73 {
+				t.Fatalf("ParseTokensWithEnvs(%q): %#v %#v %v %d", line, envs, tokens, err, p.Position)
+			}
+			// A failed call must not leave nesting or typed mode on this parser.
+			tokens, err = p.ParseTokens(`cmd 2>&1`)
+			want := []Token{{Value: "cmd"}, {Value: "2>&", Operator: true}, {Value: "1"}}
+			if err != nil || !reflect.DeepEqual(tokens, want) || p.Position != -1 {
+				t.Fatalf("typed reuse: %#v %v %d", tokens, err, p.Position)
+			}
+			p.ParseBacktick = false
+			args, err := p.Parse(`cmd $(a $(b)) 2>&1`)
+			if err != nil || !reflect.DeepEqual(args, []string{"cmd", "$(a $(b))"}) || p.Position != 14 {
+				t.Fatalf("legacy reuse: %#v %v %d", args, err, p.Position)
+			}
+			args, err = p.Parse(`cmd 2>&1`)
+			if err != nil || !reflect.DeepEqual(args, []string{"cmd"}) || p.Position != 4 {
+				t.Fatalf("legacy fd: %#v %v %d", args, err, p.Position)
+			}
+		}
 	}
 }
