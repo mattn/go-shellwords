@@ -145,6 +145,9 @@ func (p *Parser) parse(line string, withQuotedAt bool) ([]string, []int, error) 
 	var backtick []byte
 	// Number of '(' inside the open $(...) that are not closed yet.
 	dollarDepth := 0
+	// Whether the open $(...) is inside a single or double quoted string
+	// of its own, where '(' and ')' do not count.
+	var dollarSingle, dollarDouble bool
 
 	pos := -1
 	got := argNo
@@ -262,6 +265,9 @@ loop:
 		if r == '\\' {
 			if singleQuoted {
 				buf = append(buf, '\\')
+			} else if dollarSingle {
+				buf = append(buf, '\\')
+				backtick = append(backtick, '\\')
 			} else {
 				escaped = true
 				// Keep a '$' before a line continuation, so that
@@ -318,6 +324,10 @@ loop:
 
 		case ')':
 			if !singleQuoted && !doubleQuoted && !backQuote {
+				// A quoted ')' does not end the substitution: $(echo ")").
+				if dollarSingle || dollarDouble {
+					break
+				}
 				// This closes a nested group, as in $(dirname $(pwd)),
 				// not the substitution itself.
 				if dollarQuote && dollarDepth > 0 {
@@ -372,7 +382,9 @@ loop:
 				if dollarQuote {
 					// A nested $( or ( is part of the command, so the
 					// substitution ends only at the matching ')'.
-					dollarDepth++
+					if !dollarSingle && !dollarDouble {
+						dollarDepth++
+					}
 					break
 				}
 				if prevDollar {
@@ -388,6 +400,9 @@ loop:
 			}
 
 		case '"':
+			if dollarQuote && !dollarSingle {
+				dollarDouble = !dollarDouble
+			}
 			if !singleQuoted && !dollarQuote && !backQuote {
 				if doubleQuoted {
 					got = argQuoted
@@ -399,6 +414,9 @@ loop:
 			}
 
 		case '\'':
+			if dollarQuote && !dollarDouble {
+				dollarSingle = !dollarSingle
+			}
 			if !doubleQuoted && !dollarQuote && !backQuote {
 				if singleQuoted {
 					got = argQuoted
