@@ -1614,3 +1614,27 @@ func TestNestedSubstitution(t *testing.T) {
 		t.Fatalf("Expected %#v, but %#v", expected, args)
 	}
 }
+
+func TestInvalidUTF8BytesKept(t *testing.T) {
+	for _, tt := range []struct {
+		line     string
+		expected []string
+	}{
+		{"echo caf\xe9", []string{"echo", "caf\xe9"}},
+		{"echo 'caf\xe9'", []string{"echo", "caf\xe9"}},
+		{"echo \"caf\xe9\"", []string{"echo", "caf\xe9"}},
+		{"echo caf\xe9\\ x", []string{"echo", "caf\xe9 x"}},
+		{"echo caf\\\xe9", []string{"echo", "caf\xe9"}},
+		{"a\xffb \x80", []string{"a\xffb", "\x80"}},
+		{"echo \xef\xbf\xbd", []string{"echo", "\xef\xbf\xbd"}},
+	} {
+		args, err := Parse(tt.line)
+		if err != nil {
+			t.Errorf("Parse(%q): %v", tt.line, err)
+			continue
+		}
+		if !reflect.DeepEqual(args, tt.expected) {
+			t.Errorf("Parse(%q): expected %q, but %q", tt.line, tt.expected, args)
+		}
+	}
+}
