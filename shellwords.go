@@ -99,6 +99,18 @@ func NewParser() *Parser {
 	}
 }
 
+// appendRune appends r to buf. A byte that is not valid UTF-8 decodes as
+// RuneError with a size of 1, so it is copied from line as is instead of
+// being replaced by U+FFFD.
+func appendRune(buf []byte, line string, idx int, r rune) []byte {
+	if r == utf8.RuneError {
+		if _, size := utf8.DecodeRuneInString(line[idx:]); size == 1 {
+			return append(buf, line[idx])
+		}
+	}
+	return append(buf, string(r)...)
+}
+
 type argType int
 
 const (
@@ -238,9 +250,9 @@ loop:
 			markQuoted()
 			if backQuote || dollarQuote {
 				buf = append(buf, '\\')
-				buf = append(buf, string(r)...)
+				buf = appendRune(buf, line, idx, r)
 				backtick = append(backtick, '\\')
-				backtick = append(backtick, string(r)...)
+				backtick = appendRune(backtick, line, idx, r)
 				if got == argNo {
 					got = argSingle
 				}
@@ -252,7 +264,7 @@ loop:
 			if r == 'n' {
 				r = '\n'
 			}
-			buf = append(buf, string(r)...)
+			buf = appendRune(buf, line, idx, r)
 			if got == argNo {
 				got = argSingle
 			}
@@ -275,9 +287,9 @@ loop:
 			if got == argNo {
 				got = argSingle
 			}
-			buf = append(buf, string(r)...)
+			buf = appendRune(buf, line, idx, r)
 			if backQuote || dollarQuote {
-				backtick = append(backtick, string(r)...)
+				backtick = appendRune(backtick, line, idx, r)
 			}
 			continue
 		}
@@ -480,9 +492,9 @@ loop:
 		if got == argNo {
 			got = argSingle
 		}
-		buf = append(buf, string(r)...)
+		buf = appendRune(buf, line, idx, r)
 		if backQuote || dollarQuote {
-			backtick = append(backtick, string(r)...)
+			backtick = appendRune(backtick, line, idx, r)
 		}
 		afterDollar = r == '$' && !(singleQuoted || doubleQuoted || backQuote || dollarQuote)
 	}
