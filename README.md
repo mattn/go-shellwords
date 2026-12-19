@@ -54,6 +54,16 @@ p := shellwords.NewParser()
 p.SetExcludeSeparators('\t', ';')
 ```
 
+Set `KeepBackslashInWord` to preserve unquoted backslashes before Unicode
+letters, including `\t` and `\n`. This option is off by default.
+
+```go
+p := shellwords.NewParser()
+p.KeepBackslashInWord = true
+args, err := p.Parse(`upx C:\new\test.exe`)
+// args should be ["upx", "C:\\new\\test.exe"]
+```
+
 # Thanks
 
 This is based on cpan module [Parse::CommandLine](https://metacpan.org/pod/Parse::CommandLine).

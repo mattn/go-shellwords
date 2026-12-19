@@ -83,6 +83,10 @@ type Parser struct {
 	Dir           string
 	excludedSep   []rune
 
+	// KeepBackslashInWord preserves unquoted backslashes before Unicode
+	// letters, leaving \t and \n literal.
+	KeepBackslashInWord bool
+
 	// If ParseEnv is true, use this for getenv.
 	// If nil, use os.Getenv.
 	Getenv func(string) string
@@ -246,10 +250,11 @@ loop:
 				}
 				continue
 			}
-			if r == 't' {
+			if p.KeepBackslashInWord && !doubleQuoted && unicode.IsLetter(r) {
+				buf = append(buf, '\\')
+			} else if r == 't' {
 				r = '\t'
-			}
-			if r == 'n' {
+			} else if r == 'n' {
 				r = '\n'
 			}
 			buf = append(buf, string(r)...)
