@@ -28,6 +28,10 @@ func isEnvNameRune(r rune) bool {
 	return unicode.IsLetter(r) || unicode.IsDigit(r) || r == '_'
 }
 
+func isDigit(r rune) bool {
+	return '0' <= r && r <= '9'
+}
+
 // parseEnvName parses the variable reference that follows a '$' at the start
 // of s, either NAME or {NAME}. A line continuation (backslash-newline) can
 // appear anywhere in it and is skipped, as in a shell. It returns the name and
@@ -59,12 +63,18 @@ func parseEnvName(s string) (name string, n int, ok bool) {
 		}
 		n = i + size
 		end = n
+		// A name can't start with a digit: $1abc is $1 followed by abc.
+		if !braced && i == start && isDigit(r) {
+			break
+		}
 	}
 	name = strings.ReplaceAll(s[start:end], "\\\n", "")
 	if braced {
 		n = next(n)
-		// An empty name, as in ${}, is not a reference.
-		if end == start || n >= len(s) || s[n] != '}' {
+		// An empty name, as in ${}, is not a reference, and neither is
+		// one like ${1abc}. ${10} is.
+		if end == start || n >= len(s) || s[n] != '}' ||
+			(isDigit(rune(name[0])) && strings.TrimLeft(name, "0123456789") != "") {
 			return "", 0, false
 		}
 		return name, n + 1, true

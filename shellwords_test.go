@@ -477,6 +477,35 @@ func TestEnvEmptyBracedName(t *testing.T) {
 	}
 }
 
+func TestEnvDigitName(t *testing.T) {
+	// A name can't start with a digit, so $1abc is $1 followed by "abc",
+	// as in sh. ${10} is still read whole.
+	vars := map[string]string{"1": "one", "10": "ten", "1abc": "bad", "a1": "a-one"}
+	for _, tt := range []struct {
+		line     string
+		expected []string
+	}{
+		{"echo $1abc", []string{"echo", "oneabc"}},
+		{"echo \"$1abc\"", []string{"echo", "oneabc"}},
+		{"echo $10", []string{"echo", "one0"}},
+		{"echo ${10}", []string{"echo", "ten"}},
+		{"echo ${1abc}", []string{"echo", "${1abc}"}},
+		{"echo $a1", []string{"echo", "a-one"}},
+	} {
+		parser := NewParser()
+		parser.ParseEnv = true
+		parser.Getenv = func(k string) string { return vars[k] }
+		args, err := parser.Parse(tt.line)
+		if err != nil {
+			t.Errorf("Parse(%q): %v", tt.line, err)
+			continue
+		}
+		if !reflect.DeepEqual(args, tt.expected) {
+			t.Errorf("Parse(%q): expected %#v, but %#v", tt.line, tt.expected, args)
+		}
+	}
+}
+
 func TestParseWithEnvsEmptyBracedName(t *testing.T) {
 	tests := []struct {
 		line               string
