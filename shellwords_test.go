@@ -47,6 +47,8 @@ var testcases = []testcase{
 	{"foo \\\n", []string{`foo`}},
 	{"\"foo\\\nbar\"", []string{`foobar`}},
 	{"'foo\\\nbar'", []string{"foo\\\nbar"}},
+	{`upx c:\github.com\jftuga\test\test.exe`, []string{"upx", "c:github.comjftuga\test\test.exe"}},
+	{`\東京\new\tmp`, []string{"東京\new\tmp"}},
 	{`sh -c "printf 'Hello\tworld\n'"`, []string{`sh`, `-c`, "printf 'Hello\tworld\n'"}},
 }
 
@@ -58,6 +60,27 @@ func TestSimple(t *testing.T) {
 		}
 		if !reflect.DeepEqual(args, testcase.expected) {
 			t.Fatalf("Expected %#v for %q, but %#v:", testcase.expected, testcase.line, args)
+		}
+	}
+}
+
+func TestKeepBackslashInWord(t *testing.T) {
+	parser := NewParser()
+	parser.KeepBackslashInWord = true
+	for _, tc := range []testcase{
+		{`upx c:\github.com\jftuga\test\test.exe`, []string{`upx`, `c:\github.com\jftuga\test\test.exe`}},
+		{`\東京\new\tmp`, []string{`\東京\new\tmp`}},
+		{`'\a\t\n' "\a\t\n"`, []string{`\a\t\n`, "a\t\n"}},
+		{"foo\\\nbar", []string{"foobar"}},
+		{`two\ words \\ \1 \-x`, []string{`two words`, `\`, `1`, `-x`}},
+		{`a\=b a\.b foo\! \{a,b\}`, []string{`a=b`, `a.b`, `foo!`, `{a,b}`}},
+	} {
+		args, err := parser.Parse(tc.line)
+		if err != nil {
+			t.Fatalf("Parse(%q): %v", tc.line, err)
+		}
+		if !reflect.DeepEqual(args, tc.expected) {
+			t.Errorf("Parse(%q) = %q, want %q", tc.line, args, tc.expected)
 		}
 	}
 }
