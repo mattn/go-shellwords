@@ -4,7 +4,6 @@ import (
 	"errors"
 	"os"
 	"strings"
-	"unicode"
 	"unicode/utf8"
 )
 
@@ -24,8 +23,11 @@ func isSpace(r rune) bool {
 	return false
 }
 
+// isEnvNameRune reports whether r can be part of a variable name. As in a
+// shell, a name is made of ASCII letters, digits and '_' only, so $FOOé is
+// $FOO followed by "é".
 func isEnvNameRune(r rune) bool {
-	return unicode.IsLetter(r) || unicode.IsDigit(r) || r == '_'
+	return ('a' <= r && r <= 'z') || ('A' <= r && r <= 'Z') || ('0' <= r && r <= '9') || r == '_'
 }
 
 // parseEnvName parses the variable reference that follows a '$' at the start

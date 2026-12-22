@@ -428,6 +428,35 @@ func TestEnvMultibyte(t *testing.T) {
 	}
 }
 
+func TestEnvNameEndsAtNonASCII(t *testing.T) {
+	// A shell variable name is made of ASCII letters, digits and '_' only,
+	// so a non-ASCII letter or digit right after $FOO is not part of the name.
+	vars := map[string]string{"FOO": "bar"}
+	for _, tt := range []struct {
+		line     string
+		expected []string
+	}{
+		{"echo $FOOさん", []string{"echo", "barさん"}},
+		{"echo $FOOé", []string{"echo", "baré"}},
+		{"echo \"$FOOé\"", []string{"echo", "baré"}},
+		{"echo $FOO١", []string{"echo", "bar١"}},
+		{"echo $éFOO", []string{"echo", "$éFOO"}},
+		{"echo ${FOOé}", []string{"echo", "${FOOé}"}},
+	} {
+		parser := NewParser()
+		parser.ParseEnv = true
+		parser.Getenv = func(k string) string { return vars[k] }
+		args, err := parser.Parse(tt.line)
+		if err != nil {
+			t.Errorf("Parse(%q): %v", tt.line, err)
+			continue
+		}
+		if !reflect.DeepEqual(args, tt.expected) {
+			t.Errorf("Parse(%q): expected %#v, but %#v", tt.line, tt.expected, args)
+		}
+	}
+}
+
 func TestEnvBareDollar(t *testing.T) {
 	parser := NewParser()
 	parser.ParseEnv = true
