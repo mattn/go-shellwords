@@ -226,6 +226,11 @@ loop:
 		prevDollar := afterDollar
 		afterDollar = false
 
+		// The raw bytes of this rune. Appending string(r) instead would
+		// replace an invalid UTF-8 byte with U+FFFD, mangling the word.
+		_, size := utf8.DecodeRuneInString(line[idx:])
+		raw := line[idx : idx+size]
+
 		if comment {
 			if r == '\n' {
 				comment = false
@@ -253,21 +258,21 @@ loop:
 			markQuoted()
 			if backQuote || dollarQuote {
 				buf = append(buf, '\\')
-				buf = append(buf, string(r)...)
+				buf = append(buf, raw...)
 				backtick = append(backtick, '\\')
-				backtick = append(backtick, string(r)...)
+				backtick = append(backtick, raw...)
 				if got == argNo {
 					got = argSingle
 				}
 				continue
 			}
 			if r == 't' {
-				r = '\t'
+				buf = append(buf, '\t')
+			} else if r == 'n' {
+				buf = append(buf, '\n')
+			} else {
+				buf = append(buf, raw...)
 			}
-			if r == 'n' {
-				r = '\n'
-			}
-			buf = append(buf, string(r)...)
 			if got == argNo {
 				got = argSingle
 			}
@@ -293,9 +298,9 @@ loop:
 			if got == argNo {
 				got = argSingle
 			}
-			buf = append(buf, string(r)...)
+			buf = append(buf, raw...)
 			if backQuote || dollarQuote {
-				backtick = append(backtick, string(r)...)
+				backtick = append(backtick, raw...)
 			}
 			continue
 		}
@@ -511,9 +516,9 @@ loop:
 		if got == argNo {
 			got = argSingle
 		}
-		buf = append(buf, string(r)...)
+		buf = append(buf, raw...)
 		if backQuote || dollarQuote {
-			backtick = append(backtick, string(r)...)
+			backtick = append(backtick, raw...)
 		}
 		afterDollar = r == '$' && !(singleQuoted || doubleQuoted || backQuote || dollarQuote)
 	}
