@@ -1718,3 +1718,61 @@ func TestQuotedParenInSubstitution(t *testing.T) {
 		t.Fatalf("Expected %#v, but %#v", expected, args)
 	}
 }
+
+func TestNestedQuotesInSubstitution(t *testing.T) {
+	// A $(...) or `...` inside double quotes has quotes of its own, as in sh.
+	for _, tt := range []struct {
+		word string
+		want string
+	}{
+		{`$(echo "$(echo "it's")")`, `it's`},
+		{`$(echo "$(echo ")")")`, `)`},
+		{`$(echo "$(echo "(")")`, `(`},
+		{`$(echo "$(echo '"')")`, `"`},
+		{`$(echo "$( (echo "a)") )")`, `a)`},
+		{`$(echo "$(echo "$(echo "it's")")")`, `it's`},
+		{"$(echo \"`echo \"it's\"`\")", `it's`},
+		{"$(echo \"`echo \\\"it's\\\"`\")", `it's`},
+		// These do not open anything inside double quotes.
+		{`$(echo "it's (")`, `it's (`},
+		{`$(echo "\$(")`, `$(`},
+		{"$(echo \"\\`\")", "`"},
+	} {
+		line := "echo " + tt.word + " done"
+		args, err := Parse(line)
+		if err != nil {
+			t.Errorf("Parse(%q): %v", line, err)
+		} else if expected := []string{"echo", tt.word, "done"}; !reflect.DeepEqual(args, expected) {
+			t.Errorf("Parse(%q): expected %#v, but %#v", line, expected, args)
+		}
+
+		if runtime.GOOS == "windows" {
+			continue // requires sh
+		}
+		parser := NewParser()
+		parser.ParseBacktick = true
+		args, err = parser.Parse(line)
+		if err != nil {
+			t.Errorf("Parse(%q) with ParseBacktick: %v", line, err)
+		} else if expected := []string{"echo", tt.want, "done"}; !reflect.DeepEqual(args, expected) {
+			t.Errorf("Parse(%q) with ParseBacktick: expected %#v, but %#v", line, expected, args)
+		}
+	}
+
+	// "$$" is a variable, so the '(' after it opens nothing. Not run, because
+	// the bash 3.2 of macOS can't parse this line.
+	args, err := Parse(`echo $(echo "$$(")`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if expected := []string{"echo", `$(echo "$$(")`}; !reflect.DeepEqual(args, expected) {
+		t.Errorf("Expected %#v, but %#v", expected, args)
+	}
+
+	// A nested substitution that is not closed leaves the outer one open.
+	for _, line := range []string{`echo $(echo "$(echo ")`, `echo $(echo "$(echo a")`, "echo $(echo \"`echo a\")"} {
+		if args, err := Parse(line); err == nil {
+			t.Errorf("Parse(%q): expected an error, but %#v", line, args)
+		}
+	}
+}
