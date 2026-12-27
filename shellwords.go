@@ -173,7 +173,27 @@ func (p *Parser) ExcludedSeparators() []rune {
 	return p.excludedSep
 }
 
+// plainWords reports whether strings.Fields has the same separators and
+// quoting rules as Parse for this line.
+func plainWords(line string) bool {
+	for i := 0; i < len(line); i++ {
+		c := line[i]
+		if c >= utf8.RuneSelf {
+			return false
+		}
+		switch c {
+		case '\v', '\f', '\\', '\'', '"', '`', '$', '#', '(', ')', ';', '&', '|', '<', '>':
+			return false
+		}
+	}
+	return true
+}
+
 func (p *Parser) Parse(line string) ([]string, error) {
+	if len(p.excludedSep) == 0 && plainWords(line) {
+		p.Position = -1
+		return strings.Fields(line), nil
+	}
 	args, _, err := p.parse(line, false)
 	return args, err
 }
