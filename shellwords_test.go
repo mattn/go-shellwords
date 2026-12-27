@@ -1776,3 +1776,25 @@ func TestNestedQuotesInSubstitution(t *testing.T) {
 		}
 	}
 }
+
+func TestParsePlainWords(t *testing.T) {
+	p := NewParser()
+	for _, tc := range []testcase{
+		{" \t\r\n", []string{}},
+		{"\tgo test\r\n./...  -count=1", []string{"go", "test", "./...", "-count=1"}},
+		{"a\vb\fc", []string{"a\vb\fc"}},
+		{"a\u00a0b", []string{"a\u00a0b"}},
+	} {
+		p.Position = 7
+		got, err := p.Parse(tc.line)
+		if err != nil || !reflect.DeepEqual(got, tc.expected) || p.Position != -1 {
+			t.Errorf("Parse(%q) = %q, %v, position %d", tc.line, got, err, p.Position)
+		}
+	}
+
+	p.SetExcludeSeparators(' ')
+	got, err := p.Parse("two words")
+	if err != nil || !reflect.DeepEqual(got, []string{"two words"}) {
+		t.Errorf("Parse with excluded space = %q, %v", got, err)
+	}
+}
