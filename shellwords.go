@@ -111,6 +111,39 @@ func NewParser() *Parser {
 	}
 }
 
+// updateNested updates open, the stack of quotes, backticks and parentheses
+// that are open inside a $(...), for the next character r of its command.
+// A $(...) inside double quotes has its own quotes, so in
+// $(echo "$(echo "it's")") the inner '"' does not close the outer one.
+func updateNested(open []byte, r rune, afterDollar bool) []byte {
+	top := byte('(')
+	if len(open) > 0 {
+		top = open[len(open)-1]
+	}
+	switch top {
+	case '(':
+		switch r {
+		case '(', '"', '\'':
+			return append(open, byte(r))
+		case ')':
+			return open[:len(open)-1]
+		}
+	case '"':
+		switch {
+		case r == '"':
+			return open[:len(open)-1]
+		case r == '`', r == '(' && afterDollar:
+			return append(open, byte(r))
+		}
+	default:
+		// Single quotes and backticks end at the next one.
+		if r == rune(top) {
+			return open[:len(open)-1]
+		}
+	}
+	return open
+}
+
 type argType int
 
 const (
@@ -155,11 +188,9 @@ func (p *Parser) parse(line string, withQuotedAt bool) ([]string, []int, error) 
 	buf := make([]byte, 0, len(line))
 	var escaped, doubleQuoted, singleQuoted, backQuote, dollarQuote, comment bool
 	var backtick []byte
-	// Number of '(' inside the open $(...) that are not closed yet.
-	dollarDepth := 0
-	// Whether the open $(...) is inside a single or double quoted string
-	// of its own, where '(' and ')' do not count.
-	var dollarSingle, dollarDouble bool
+	// Quotes, backticks and '(' inside the open $(...) that are not closed
+	// yet, see updateNested.
+	var nested []byte
 
 	pos := -1
 	got := argNo
@@ -277,7 +308,7 @@ loop:
 		if r == '\\' {
 			if singleQuoted {
 				buf = append(buf, '\\')
-			} else if dollarSingle {
+			} else if n := len(nested); n > 0 && nested[n-1] == '\'' {
 				buf = append(buf, '\\')
 				backtick = append(backtick, '\\')
 			} else {
@@ -312,6 +343,16 @@ loop:
 			continue
 		}
 
+		// Everything up to the matching ')' is part of the command.
+		if dollarQuote && (r != ')' || len(nested) > 0) {
+			nested = updateNested(nested, r, prevDollar)
+			buf = append(buf, string(r)...)
+			backtick = append(backtick, string(r)...)
+			// "$$" is a variable, so the '(' in "$$(" is plain text.
+			afterDollar = r == '$' && !prevDollar
+			continue
+		}
+
 		switch r {
 		case '`':
 			if !singleQuoted && !doubleQuoted && !dollarQuote {
@@ -336,16 +377,6 @@ loop:
 
 		case ')':
 			if !singleQuoted && !doubleQuoted && !backQuote {
-				// A quoted ')' does not end the substitution: $(echo ")").
-				if dollarSingle || dollarDouble {
-					break
-				}
-				// This closes a nested group, as in $(dirname $(pwd)),
-				// not the substitution itself.
-				if dollarQuote && dollarDepth > 0 {
-					dollarDepth--
-					break
-				}
 				if p.ParseBacktick {
 					// Security fix:
 					// A bare ')' must never open dollarQuote state.
@@ -391,14 +422,6 @@ loop:
 
 		case '(':
 			if !singleQuoted && !doubleQuoted && !backQuote {
-				if dollarQuote {
-					// A nested $( or ( is part of the command, so the
-					// substitution ends only at the matching ')'.
-					if !dollarSingle && !dollarDouble {
-						dollarDepth++
-					}
-					break
-				}
 				if prevDollar {
 					dollarQuote = true
 					if p.ParseBacktick && quotedAt < 0 {
@@ -412,9 +435,6 @@ loop:
 			}
 
 		case '"':
-			if dollarQuote && !dollarSingle {
-				dollarDouble = !dollarDouble
-			}
 			if !singleQuoted && !dollarQuote && !backQuote {
 				if doubleQuoted {
 					got = argQuoted
@@ -426,9 +446,6 @@ loop:
 			}
 
 		case '\'':
-			if dollarQuote && !dollarDouble {
-				dollarSingle = !dollarSingle
-			}
 			if !doubleQuoted && !dollarQuote && !backQuote {
 				if singleQuoted {
 					got = argQuoted
