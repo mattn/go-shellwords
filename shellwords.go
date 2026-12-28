@@ -4,7 +4,6 @@ import (
 	"errors"
 	"os"
 	"strings"
-	"unicode"
 	"unicode/utf8"
 )
 
@@ -24,8 +23,15 @@ func isSpace(r rune) bool {
 	return false
 }
 
+// isEnvNameRune reports whether r can be part of a variable name. As in a
+// shell, a name is made of ASCII letters, digits and '_' only, so $FOOé is
+// $FOO followed by "é".
 func isEnvNameRune(r rune) bool {
-	return unicode.IsLetter(r) || unicode.IsDigit(r) || r == '_'
+	return ('a' <= r && r <= 'z') || ('A' <= r && r <= 'Z') || ('0' <= r && r <= '9') || r == '_'
+}
+
+func isDigit(r rune) bool {
+	return '0' <= r && r <= '9'
 }
 
 // parseEnvName parses the variable reference that follows a '$' at the start
@@ -59,12 +65,18 @@ func parseEnvName(s string) (name string, n int, ok bool) {
 		}
 		n = i + size
 		end = n
+		// A name can't start with a digit: $1abc is $1 followed by abc.
+		if !braced && i == start && isDigit(r) {
+			break
+		}
 	}
 	name = strings.ReplaceAll(s[start:end], "\\\n", "")
 	if braced {
 		n = next(n)
-		// An empty name, as in ${}, is not a reference.
-		if end == start || n >= len(s) || s[n] != '}' {
+		// An empty name, as in ${}, is not a reference, and neither is
+		// one like ${1abc}. ${10} is.
+		if end == start || n >= len(s) || s[n] != '}' ||
+			(isDigit(rune(name[0])) && strings.TrimLeft(name, "0123456789") != "") {
 			return "", 0, false
 		}
 		return name, n + 1, true
@@ -99,16 +111,37 @@ func NewParser() *Parser {
 	}
 }
 
-// appendRune appends r to buf. A byte that is not valid UTF-8 decodes as
-// RuneError with a size of 1, so it is copied from line as is instead of
-// being replaced by U+FFFD.
-func appendRune(buf []byte, line string, idx int, r rune) []byte {
-	if r == utf8.RuneError {
-		if _, size := utf8.DecodeRuneInString(line[idx:]); size == 1 {
-			return append(buf, line[idx])
+// updateNested updates open, the stack of quotes, backticks and parentheses
+// that are open inside a $(...), for the next character r of its command.
+// A $(...) inside double quotes has its own quotes, so in
+// $(echo "$(echo "it's")") the inner '"' does not close the outer one.
+func updateNested(open []byte, r rune, afterDollar bool) []byte {
+	top := byte('(')
+	if len(open) > 0 {
+		top = open[len(open)-1]
+	}
+	switch top {
+	case '(':
+		switch r {
+		case '(', '"', '\'':
+			return append(open, byte(r))
+		case ')':
+			return open[:len(open)-1]
+		}
+	case '"':
+		switch {
+		case r == '"':
+			return open[:len(open)-1]
+		case r == '`', r == '(' && afterDollar:
+			return append(open, byte(r))
+		}
+	default:
+		// Single quotes and backticks end at the next one.
+		if r == rune(top) {
+			return open[:len(open)-1]
 		}
 	}
-	return append(buf, string(r)...)
+	return open
 }
 
 type argType int
@@ -155,8 +188,9 @@ func (p *Parser) parse(line string, withQuotedAt bool) ([]string, []int, error) 
 	buf := make([]byte, 0, len(line))
 	var escaped, doubleQuoted, singleQuoted, backQuote, dollarQuote, comment bool
 	var backtick []byte
-	// Number of '(' inside the open $(...) that are not closed yet.
-	dollarDepth := 0
+	// Quotes, backticks and '(' inside the open $(...) that are not closed
+	// yet, see updateNested.
+	var nested []byte
 
 	pos := -1
 	got := argNo
@@ -223,6 +257,11 @@ loop:
 		prevDollar := afterDollar
 		afterDollar = false
 
+		// The raw bytes of this rune. Appending string(r) instead would
+		// replace an invalid UTF-8 byte with U+FFFD, mangling the word.
+		_, size := utf8.DecodeRuneInString(line[idx:])
+		raw := line[idx : idx+size]
+
 		if comment {
 			if r == '\n' {
 				comment = false
@@ -250,21 +289,21 @@ loop:
 			markQuoted()
 			if backQuote || dollarQuote {
 				buf = append(buf, '\\')
-				buf = appendRune(buf, line, idx, r)
+				buf = append(buf, raw...)
 				backtick = append(backtick, '\\')
-				backtick = appendRune(backtick, line, idx, r)
+				backtick = append(backtick, raw...)
 				if got == argNo {
 					got = argSingle
 				}
 				continue
 			}
 			if r == 't' {
-				r = '\t'
+				buf = append(buf, '\t')
+			} else if r == 'n' {
+				buf = append(buf, '\n')
+			} else {
+				buf = append(buf, raw...)
 			}
-			if r == 'n' {
-				r = '\n'
-			}
-			buf = appendRune(buf, line, idx, r)
 			if got == argNo {
 				got = argSingle
 			}
@@ -274,6 +313,9 @@ loop:
 		if r == '\\' {
 			if singleQuoted {
 				buf = append(buf, '\\')
+			} else if n := len(nested); n > 0 && nested[n-1] == '\'' {
+				buf = append(buf, '\\')
+				backtick = append(backtick, '\\')
 			} else {
 				escaped = true
 				// Keep a '$' before a line continuation, so that
@@ -287,9 +329,9 @@ loop:
 			if got == argNo {
 				got = argSingle
 			}
-			buf = appendRune(buf, line, idx, r)
+			buf = append(buf, raw...)
 			if backQuote || dollarQuote {
-				backtick = appendRune(backtick, line, idx, r)
+				backtick = append(backtick, raw...)
 			}
 			continue
 		}
@@ -303,6 +345,16 @@ loop:
 			} else {
 				flush()
 			}
+			continue
+		}
+
+		// Everything up to the matching ')' is part of the command.
+		if dollarQuote && (r != ')' || len(nested) > 0) {
+			nested = updateNested(nested, r, prevDollar)
+			buf = append(buf, raw...)
+			backtick = append(backtick, raw...)
+			// "$$" is a variable, so the '(' in "$$(" is plain text.
+			afterDollar = r == '$' && !prevDollar
 			continue
 		}
 
@@ -330,12 +382,6 @@ loop:
 
 		case ')':
 			if !singleQuoted && !doubleQuoted && !backQuote {
-				// This closes a nested group, as in $(dirname $(pwd)),
-				// not the substitution itself.
-				if dollarQuote && dollarDepth > 0 {
-					dollarDepth--
-					break
-				}
 				if p.ParseBacktick {
 					// Security fix:
 					// A bare ')' must never open dollarQuote state.
@@ -381,12 +427,6 @@ loop:
 
 		case '(':
 			if !singleQuoted && !doubleQuoted && !backQuote {
-				if dollarQuote {
-					// A nested $( or ( is part of the command, so the
-					// substitution ends only at the matching ')'.
-					dollarDepth++
-					break
-				}
 				if prevDollar {
 					dollarQuote = true
 					if p.ParseBacktick && quotedAt < 0 {
@@ -462,8 +502,9 @@ loop:
 				} else {
 					// Split the value into fields, but never interpret its
 					// contents as shell syntax.
-					for _, c := range value {
-						if isSpace(c) && !p.isExcluded(c) {
+					for i := 0; i < len(value); i++ {
+						c := value[i]
+						if isSpace(rune(c)) && !p.isExcluded(rune(c)) {
 							flush()
 							// The rest of the token still comes from a word
 							// with an expansion before it, so it can never
@@ -472,7 +513,7 @@ loop:
 							continue
 						}
 						markQuoted()
-						buf = append(buf, string(c)...)
+						buf = append(buf, c)
 						if got == argNo {
 							got = argSingle
 						}
@@ -492,9 +533,9 @@ loop:
 		if got == argNo {
 			got = argSingle
 		}
-		buf = appendRune(buf, line, idx, r)
+		buf = append(buf, raw...)
 		if backQuote || dollarQuote {
-			backtick = appendRune(backtick, line, idx, r)
+			backtick = append(backtick, raw...)
 		}
 		afterDollar = r == '$' && !(singleQuoted || doubleQuoted || backQuote || dollarQuote)
 	}
