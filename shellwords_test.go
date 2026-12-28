@@ -74,6 +74,8 @@ func TestKeepBackslashInWord(t *testing.T) {
 		{"foo\\\nbar", []string{"foobar"}},
 		{`two\ words \\ \1 \-x`, []string{`two words`, `\`, `1`, `-x`}},
 		{`a\=b a\.b foo\! \{a,b\}`, []string{`a=b`, `a.b`, `foo!`, `{a,b}`}},
+		{"\\\xff", []string{"\xff"}},
+		{"`a\\ b` $(a\\ b)", []string{"`a\\ b`", `$(a\ b)`}},
 	} {
 		args, err := parser.Parse(tc.line)
 		if err != nil {
@@ -451,6 +453,35 @@ func TestEnvMultibyte(t *testing.T) {
 	}
 }
 
+func TestEnvNameEndsAtNonASCII(t *testing.T) {
+	// A shell variable name is made of ASCII letters, digits and '_' only,
+	// so a non-ASCII letter or digit right after $FOO is not part of the name.
+	vars := map[string]string{"FOO": "bar"}
+	for _, tt := range []struct {
+		line     string
+		expected []string
+	}{
+		{"echo $FOOさん", []string{"echo", "barさん"}},
+		{"echo $FOOé", []string{"echo", "baré"}},
+		{"echo \"$FOOé\"", []string{"echo", "baré"}},
+		{"echo $FOO١", []string{"echo", "bar١"}},
+		{"echo $éFOO", []string{"echo", "$éFOO"}},
+		{"echo ${FOOé}", []string{"echo", "${FOOé}"}},
+	} {
+		parser := NewParser()
+		parser.ParseEnv = true
+		parser.Getenv = func(k string) string { return vars[k] }
+		args, err := parser.Parse(tt.line)
+		if err != nil {
+			t.Errorf("Parse(%q): %v", tt.line, err)
+			continue
+		}
+		if !reflect.DeepEqual(args, tt.expected) {
+			t.Errorf("Parse(%q): expected %#v, but %#v", tt.line, tt.expected, args)
+		}
+	}
+}
+
 func TestEnvBareDollar(t *testing.T) {
 	parser := NewParser()
 	parser.ParseEnv = true
@@ -497,6 +528,35 @@ func TestEnvEmptyBracedName(t *testing.T) {
 				t.Fatalf("Expected %#v, but %#v", tt.want, args)
 			}
 		})
+	}
+}
+
+func TestEnvDigitName(t *testing.T) {
+	// A name can't start with a digit, so $1abc is $1 followed by "abc",
+	// as in sh. ${10} is still read whole.
+	vars := map[string]string{"1": "one", "10": "ten", "1abc": "bad", "a1": "a-one"}
+	for _, tt := range []struct {
+		line     string
+		expected []string
+	}{
+		{"echo $1abc", []string{"echo", "oneabc"}},
+		{"echo \"$1abc\"", []string{"echo", "oneabc"}},
+		{"echo $10", []string{"echo", "one0"}},
+		{"echo ${10}", []string{"echo", "ten"}},
+		{"echo ${1abc}", []string{"echo", "${1abc}"}},
+		{"echo $a1", []string{"echo", "a-one"}},
+	} {
+		parser := NewParser()
+		parser.ParseEnv = true
+		parser.Getenv = func(k string) string { return vars[k] }
+		args, err := parser.Parse(tt.line)
+		if err != nil {
+			t.Errorf("Parse(%q): %v", tt.line, err)
+			continue
+		}
+		if !reflect.DeepEqual(args, tt.expected) {
+			t.Errorf("Parse(%q): expected %#v, but %#v", tt.line, tt.expected, args)
+		}
 	}
 }
 
@@ -619,6 +679,7 @@ func TestEnvQuoteBoundaries(t *testing.T) {
 		{`$FOO x`, "a;b", []string{"a;b", "x"}},
 		{`$FOO x`, "a|b&c<d>e", []string{"a|b&c<d>e", "x"}},
 		{`$FOO`, `a\tb`, []string{`a\tb`}},
+		{`$FOO`, "a\xff b\uFFFD", []string{"a\xff", "b\uFFFD"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.line+"/"+tt.value, func(t *testing.T) {
@@ -861,7 +922,7 @@ func TestHaveMore(t *testing.T) {
 	line := "echo 🍺; seq 1 10"
 	args, err := parser.Parse(line)
 	if err != nil {
-		t.Fatalf(err.Error())
+		t.Fatal(err)
 	}
 	expected := []string{"echo", "🍺"}
 	if !reflect.DeepEqual(args, expected) {
@@ -875,7 +936,7 @@ func TestHaveMore(t *testing.T) {
 	line = string([]rune(line)[parser.Position+1:])
 	args, err = parser.Parse(line)
 	if err != nil {
-		t.Fatalf(err.Error())
+		t.Fatal(err)
 	}
 	expected = []string{"seq", "1", "10"}
 	if !reflect.DeepEqual(args, expected) {
@@ -894,7 +955,7 @@ func TestHaveRedirect(t *testing.T) {
 	line := "ls -la 2>foo"
 	args, err := parser.Parse(line)
 	if err != nil {
-		t.Fatalf(err.Error())
+		t.Fatal(err)
 	}
 	expected := []string{"ls", "-la"}
 	if !reflect.DeepEqual(args, expected) {
@@ -1635,5 +1696,108 @@ func TestNestedSubstitution(t *testing.T) {
 	}
 	if expected := []string{"echo", "foobar", "baz"}; !reflect.DeepEqual(args, expected) {
 		t.Fatalf("Expected %#v, but %#v", expected, args)
+	}
+}
+
+func TestQuotedParenInSubstitution(t *testing.T) {
+	// A quoted '(' or ')' inside $(...) is part of the command, as in sh.
+	for _, tt := range []struct {
+		line     string
+		expected []string
+	}{
+		{`echo $(echo ")")`, []string{"echo", `$(echo ")")`}},
+		{`echo $(echo ')') x`, []string{"echo", `$(echo ')')`, "x"}},
+		{`echo $(grep "(" f)`, []string{"echo", `$(grep "(" f)`}},
+		{`echo $(echo "it's)")`, []string{"echo", `$(echo "it's)")`}},
+		{`echo $(echo 'a\')`, []string{"echo", `$(echo 'a\')`}},
+		{`echo $(echo "a\")")`, []string{"echo", `$(echo "a\")")`}},
+		{`echo $(echo \))`, []string{"echo", `$(echo \))`}},
+	} {
+		args, err := Parse(tt.line)
+		if err != nil {
+			t.Errorf("Parse(%q): %v", tt.line, err)
+			continue
+		}
+		if !reflect.DeepEqual(args, tt.expected) {
+			t.Errorf("Parse(%q): expected %#v, but %#v", tt.line, tt.expected, args)
+		}
+	}
+
+	// A quote that is not closed leaves the substitution open.
+	for _, line := range []string{`echo $(echo ")"`, `echo $(echo ')'`, `echo $(echo ")`} {
+		if args, err := Parse(line); err == nil {
+			t.Errorf("Parse(%q): expected an error, but %#v", line, args)
+		}
+	}
+
+	if runtime.GOOS == "windows" {
+		t.Skip("requires sh")
+	}
+	parser := NewParser()
+	parser.ParseBacktick = true
+	args, err := parser.Parse(`echo $(printf '%s)' a) b`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if expected := []string{"echo", "a)", "b"}; !reflect.DeepEqual(args, expected) {
+		t.Fatalf("Expected %#v, but %#v", expected, args)
+	}
+}
+
+func TestNestedQuotesInSubstitution(t *testing.T) {
+	// A $(...) or `...` inside double quotes has quotes of its own, as in sh.
+	for _, tt := range []struct {
+		word string
+		want string
+	}{
+		{`$(echo "$(echo "it's")")`, `it's`},
+		{`$(echo "$(echo ")")")`, `)`},
+		{`$(echo "$(echo "(")")`, `(`},
+		{`$(echo "$(echo '"')")`, `"`},
+		{`$(echo "$( (echo "a)") )")`, `a)`},
+		{`$(echo "$(echo "$(echo "it's")")")`, `it's`},
+		{"$(echo \"`echo \"it's\"`\")", `it's`},
+		{"$(echo \"`echo \\\"it's\\\"`\")", `it's`},
+		// These do not open anything inside double quotes.
+		{`$(echo "it's (")`, `it's (`},
+		{`$(echo "\$(")`, `$(`},
+		{"$(echo \"\\`\")", "`"},
+	} {
+		line := "echo " + tt.word + " done"
+		args, err := Parse(line)
+		if err != nil {
+			t.Errorf("Parse(%q): %v", line, err)
+		} else if expected := []string{"echo", tt.word, "done"}; !reflect.DeepEqual(args, expected) {
+			t.Errorf("Parse(%q): expected %#v, but %#v", line, expected, args)
+		}
+
+		if runtime.GOOS == "windows" {
+			continue // requires sh
+		}
+		parser := NewParser()
+		parser.ParseBacktick = true
+		args, err = parser.Parse(line)
+		if err != nil {
+			t.Errorf("Parse(%q) with ParseBacktick: %v", line, err)
+		} else if expected := []string{"echo", tt.want, "done"}; !reflect.DeepEqual(args, expected) {
+			t.Errorf("Parse(%q) with ParseBacktick: expected %#v, but %#v", line, expected, args)
+		}
+	}
+
+	// "$$" is a variable, so the '(' after it opens nothing. Not run, because
+	// the bash 3.2 of macOS can't parse this line.
+	args, err := Parse(`echo $(echo "$$(")`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if expected := []string{"echo", `$(echo "$$(")`}; !reflect.DeepEqual(args, expected) {
+		t.Errorf("Expected %#v, but %#v", expected, args)
+	}
+
+	// A nested substitution that is not closed leaves the outer one open.
+	for _, line := range []string{`echo $(echo "$(echo ")`, `echo $(echo "$(echo a")`, "echo $(echo \"`echo a\")"} {
+		if args, err := Parse(line); err == nil {
+			t.Errorf("Parse(%q): expected an error, but %#v", line, args)
+		}
 	}
 }
