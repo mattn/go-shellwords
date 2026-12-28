@@ -360,7 +360,7 @@ loop:
 
 		switch r {
 		case '`':
-			if !singleQuoted && !doubleQuoted && !dollarQuote {
+			if !singleQuoted && !dollarQuote {
 				if p.ParseBacktick {
 					if backQuote {
 						out, err := shellRun(string(backtick), p.Dir)
@@ -381,7 +381,7 @@ loop:
 			}
 
 		case ')':
-			if !singleQuoted && !doubleQuoted && !backQuote {
+			if !singleQuoted && !backQuote && (!doubleQuoted || dollarQuote) {
 				if p.ParseBacktick {
 					// Security fix:
 					// A bare ')' must never open dollarQuote state.
@@ -426,7 +426,7 @@ loop:
 			}
 
 		case '(':
-			if !singleQuoted && !doubleQuoted && !backQuote {
+			if !singleQuoted && !backQuote && (!doubleQuoted || prevDollar) {
 				if prevDollar {
 					dollarQuote = true
 					if p.ParseBacktick && quotedAt < 0 {
@@ -537,7 +537,8 @@ loop:
 		if backQuote || dollarQuote {
 			backtick = append(backtick, raw...)
 		}
-		afterDollar = r == '$' && !(singleQuoted || doubleQuoted || backQuote || dollarQuote)
+		// "$$" is a variable, so a '(' after it opens nothing. A '$'
+		afterDollar = r == '$' && !prevDollar && !(singleQuoted || backQuote || dollarQuote)
 	}
 
 	flush()
