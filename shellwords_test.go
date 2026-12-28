@@ -1776,3 +1776,31 @@ func TestNestedQuotesInSubstitution(t *testing.T) {
 		}
 	}
 }
+
+func TestSubstitutionInDoubleQuotes(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("requires sh")
+	}
+	tests := []struct {
+		line string
+		want []string
+	}{
+		{`echo "$(echo hi)"`, []string{"echo", "hi"}},
+		{"echo \"`echo hi`\"", []string{"echo", "hi"}},
+		{`echo "a$(echo x)b"`, []string{"echo", "axb"}},
+		{`echo "$(echo "a b")"`, []string{"echo", "a b"}},
+		{`echo "$(true)" done`, []string{"echo", "", "done"}},
+		{`echo '$$(echo x)'`, []string{"echo", "$$(echo x)"}},
+		{`echo "$$(echo x)"`, []string{"echo", "$$(echo x)"}},
+	}
+	for _, tt := range tests {
+		parser := NewParser()
+		parser.ParseBacktick = true
+		args, err := parser.Parse(tt.line)
+		if err != nil {
+			t.Errorf("Parse(%q): %v", tt.line, err)
+		} else if !reflect.DeepEqual(args, tt.want) {
+			t.Errorf("Parse(%q): expected %#v, but %#v", tt.line, tt.want, args)
+		}
+	}
+}
