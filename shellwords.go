@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 )
 
@@ -94,6 +95,10 @@ type Parser struct {
 	Position      int
 	Dir           string
 	excludedSep   []rune
+
+	// KeepBackslashInWord preserves unquoted backslashes before Unicode
+	// letters, leaving \t and \n literal.
+	KeepBackslashInWord bool
 
 	// If ParseEnv is true, use this for getenv.
 	// If nil, use os.Getenv.
@@ -297,7 +302,10 @@ loop:
 				}
 				continue
 			}
-			if r == 't' {
+			if p.KeepBackslashInWord && !doubleQuoted && unicode.IsLetter(r) {
+				buf = append(buf, '\\')
+				buf = append(buf, raw...)
+			} else if r == 't' {
 				buf = append(buf, '\t')
 			} else if r == 'n' {
 				buf = append(buf, '\n')
