@@ -351,8 +351,8 @@ loop:
 		// Everything up to the matching ')' is part of the command.
 		if dollarQuote && (r != ')' || len(nested) > 0) {
 			nested = updateNested(nested, r, prevDollar)
-			buf = append(buf, string(r)...)
-			backtick = append(backtick, string(r)...)
+			buf = append(buf, raw...)
+			backtick = append(backtick, raw...)
 			// "$$" is a variable, so the '(' in "$$(" is plain text.
 			afterDollar = r == '$' && !prevDollar
 			continue
