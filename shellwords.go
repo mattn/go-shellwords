@@ -381,7 +381,7 @@ loop:
 			}
 
 		case ')':
-			if !singleQuoted && !doubleQuoted && !backQuote {
+			if (!singleQuoted && !doubleQuoted && !backQuote) || dollarQuote {
 				if p.ParseBacktick {
 					// Security fix:
 					// A bare ')' must never open dollarQuote state.
@@ -426,7 +426,9 @@ loop:
 			}
 
 		case '(':
-			if !singleQuoted && !doubleQuoted && !backQuote {
+			// Inside double quotes a $(...) opens its own quoted region, so
+			// "a $(echo "b c") d" stays one word. A bare '(' there is text.
+			if !singleQuoted && !backQuote {
 				if prevDollar {
 					dollarQuote = true
 					if p.ParseBacktick && quotedAt < 0 {
@@ -434,7 +436,7 @@ loop:
 					}
 					buf = append(buf, '(')
 					continue
-				} else {
+				} else if !doubleQuoted {
 					return nil, nil, errInvalidCmdLine
 				}
 			}
@@ -537,7 +539,7 @@ loop:
 		if backQuote || dollarQuote {
 			backtick = append(backtick, raw...)
 		}
-		afterDollar = r == '$' && !(singleQuoted || doubleQuoted || backQuote || dollarQuote)
+		afterDollar = r == '$' && !(singleQuoted || backQuote || dollarQuote)
 	}
 
 	flush()
