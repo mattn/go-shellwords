@@ -251,6 +251,44 @@ func TestBacktick(t *testing.T) {
 	}
 }
 
+// A $(...) inside a double-quoted word has its own quotes, so a space in
+// there does not end the word.
+func TestDollarQuoteInsideDoubleQuotes(t *testing.T) {
+	parser := NewParser()
+	parser.ParseBacktick = false
+
+	for _, c := range []struct {
+		line     string
+		expected []string
+	}{
+		{
+			`echo "a $(echo "b c") d"`,
+			[]string{"echo", `a $(echo "b c") d`},
+		},
+		{
+			`echo "pre $(echo "inner words") post"`,
+			[]string{"echo", `pre $(echo "inner words") post`},
+		},
+		{
+			`echo "a $(echo 'b c') d"`,
+			[]string{"echo", `a $(echo 'b c') d`},
+		},
+		{
+			// A bare parenthesis inside double quotes is text.
+			`echo "a (b) c"`,
+			[]string{"echo", "a (b) c"},
+		},
+	} {
+		args, err := parser.Parse(c.line)
+		if err != nil {
+			t.Fatalf("%q: %v", c.line, err)
+		}
+		if !reflect.DeepEqual(args, c.expected) {
+			t.Fatalf("%q: expected %#v, but %#v", c.line, c.expected, args)
+		}
+	}
+}
+
 func TestBacktickQuoted(t *testing.T) {
 	parser := NewParser()
 
