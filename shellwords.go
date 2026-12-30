@@ -360,7 +360,10 @@ loop:
 
 		switch r {
 		case '`':
-			if !singleQuoted && !doubleQuoted && !dollarQuote {
+			// bash also runs a `...` command inside double quotes, so treat it
+			// as a command there when ParseBacktick is set. With ParseBacktick
+			// unset, a backtick inside double quotes stays literal text.
+			if !singleQuoted && !dollarQuote && (!doubleQuoted || p.ParseBacktick) {
 				if p.ParseBacktick {
 					if backQuote {
 						out, err := shellRun(string(backtick), p.Dir)

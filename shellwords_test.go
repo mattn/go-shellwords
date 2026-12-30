@@ -1776,3 +1776,54 @@ func TestNestedQuotesInSubstitution(t *testing.T) {
 		}
 	}
 }
+
+// bash runs a `...` command inside double quotes too, so ParseBacktick must
+// substitute it there as well.
+func TestBacktickInsideDoubleQuotes(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("requires sh")
+	}
+
+	parser := NewParser()
+	parser.ParseBacktick = true
+
+	args, err := parser.Parse("echo \"a `echo hi` b\"")
+	if err != nil {
+		t.Fatal(err)
+	}
+	expected := []string{"echo", "a hi b"}
+	if !reflect.DeepEqual(args, expected) {
+		t.Fatalf("Expected %#v, but %#v:", expected, args)
+	}
+
+	// A substitution that prints a space must not split the word.
+	args, err = parser.Parse("echo \"x `echo a  b` y\"")
+	if err != nil {
+		t.Fatal(err)
+	}
+	expected = []string{"echo", "x a b y"}
+	if !reflect.DeepEqual(args, expected) {
+		t.Fatalf("Expected %#v, but %#v:", expected, args)
+	}
+
+	// Single quotes still suppress substitution.
+	args, err = parser.Parse("echo 'a `echo hi` b'")
+	if err != nil {
+		t.Fatal(err)
+	}
+	expected = []string{"echo", "a `echo hi` b"}
+	if !reflect.DeepEqual(args, expected) {
+		t.Fatalf("Expected %#v, but %#v:", expected, args)
+	}
+
+	// Without ParseBacktick, a backtick inside double quotes is literal.
+	plain := NewParser()
+	args, err = plain.Parse("echo \"a `echo hi` b\"")
+	if err != nil {
+		t.Fatal(err)
+	}
+	expected = []string{"echo", "a `echo hi` b"}
+	if !reflect.DeepEqual(args, expected) {
+		t.Fatalf("Expected %#v, but %#v:", expected, args)
+	}
+}
