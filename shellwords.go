@@ -360,7 +360,10 @@ loop:
 
 		switch r {
 		case '`':
-			if !singleQuoted && !doubleQuoted && !dollarQuote {
+			// bash also runs a `...` command inside double quotes, so treat it
+			// as a command there when ParseBacktick is set. With ParseBacktick
+			// unset, a backtick inside double quotes stays literal text.
+			if !singleQuoted && !dollarQuote && (!doubleQuoted || p.ParseBacktick) {
 				if p.ParseBacktick {
 					if backQuote {
 						out, err := shellRun(string(backtick), p.Dir)
@@ -381,7 +384,7 @@ loop:
 			}
 
 		case ')':
-			if (!singleQuoted && !doubleQuoted && !backQuote) || dollarQuote {
+			if !singleQuoted && !doubleQuoted && !backQuote {
 				if p.ParseBacktick {
 					// Security fix:
 					// A bare ')' must never open dollarQuote state.
@@ -426,9 +429,7 @@ loop:
 			}
 
 		case '(':
-			// Inside double quotes a $(...) opens its own quoted region, so
-			// "a $(echo "b c") d" stays one word. A bare '(' there is text.
-			if !singleQuoted && !backQuote {
+			if !singleQuoted && !doubleQuoted && !backQuote {
 				if prevDollar {
 					dollarQuote = true
 					if p.ParseBacktick && quotedAt < 0 {
@@ -436,7 +437,7 @@ loop:
 					}
 					buf = append(buf, '(')
 					continue
-				} else if !doubleQuoted {
+				} else {
 					return nil, nil, errInvalidCmdLine
 				}
 			}
@@ -539,7 +540,7 @@ loop:
 		if backQuote || dollarQuote {
 			backtick = append(backtick, raw...)
 		}
-		afterDollar = r == '$' && !(singleQuoted || backQuote || dollarQuote)
+		afterDollar = r == '$' && !(singleQuoted || doubleQuoted || backQuote || dollarQuote)
 	}
 
 	flush()
