@@ -1339,6 +1339,38 @@ func TestParseWithEnvsExpansion(t *testing.T) {
 	}
 }
 
+func TestParseAssignmentExpansion(t *testing.T) {
+	env := map[string]string{"EMPTY": "", "X": "p q"}
+	tests := []struct {
+		line string
+		want []string
+	}{
+		// Like ParseWithEnvs, Parse does not split the value of a
+		// leading assignment, as in a shell.
+		{"FOO=$X cmd", []string{"FOO=p q", "cmd"}},
+		{"FOO=$X BAR=$X cmd", []string{"FOO=p q", "BAR=p q", "cmd"}},
+		// Once assignment position ends, values are split again.
+		{"cmd FOO=$X", []string{"cmd", "FOO=p", "q"}},
+		{`"FOO=x" BAR=$X`, []string{"FOO=x", "BAR=p", "q"}},
+		{"$EMPTY FOO=$X cmd", []string{"FOO=p", "q", "cmd"}},
+		{`FOO\=$X`, []string{"FOO=p", "q"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.line, func(t *testing.T) {
+			p := NewParser()
+			p.ParseEnv = true
+			p.Getenv = func(k string) string { return env[k] }
+			args, err := p.Parse(tt.line)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(args, tt.want) {
+				t.Errorf("Expected %#v, but %#v", tt.want, args)
+			}
+		})
+	}
+}
+
 func TestParseWithEnvsEmptyExpansion(t *testing.T) {
 	env := map[string]string{"EMPTY": "", "SPACE": " \t\n", "VALUE": "a b"}
 	tests := []struct {
