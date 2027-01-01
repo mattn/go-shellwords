@@ -208,8 +208,8 @@ func (p *Parser) parse(line string, withQuotedAt bool) ([]string, []int, error) 
 		}
 	}
 	// Whether every word so far was an assignment, so the pending token is
-	// still in assignment position. Only tracked when withQuotedAt is true.
-	assignPos := withQuotedAt
+	// still in assignment position.
+	assignPos := true
 	// Whether the previous character was an unquoted, unescaped '$'.
 	afterDollar := false
 	// Byte offset in line up to which characters were already consumed.
